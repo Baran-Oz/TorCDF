@@ -313,7 +313,9 @@ fn image_arrows(
 /// The reference arrow under the colour bar, when arrows are `drawn`.
 pub fn reference_arrow(v: &VarView, drawn: bool) -> Option<colorbar::ReferenceArrow<'_>> {
     let (value, len_pt) = v.arrows.as_ref().filter(|_| drawn)?.reference()?;
-    Some(colorbar::ReferenceArrow { value, len_pt, units: attr(v, "units").unwrap_or("") })
+    // The arrows' units: the view's are the coloured variable's.
+    let units = v.vector.as_ref()?.units.as_deref().unwrap_or("");
+    Some(colorbar::ReferenceArrow { value, len_pt, units })
 }
 
 /// Allocates the rest of the panel: the plot rect (click and drag) and the

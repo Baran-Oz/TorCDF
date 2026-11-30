@@ -2548,6 +2548,33 @@ mod tests {
         assert!(same(&shown.slice.data, &speed.data), "colours are wind_speed's");
     }
 
+    /// The reference arrow of arrows over another variable is labelled in
+    /// the arrows' units, not the coloured variable's.
+    #[test]
+    fn reference_arrow_has_the_arrows_units() {
+        use crate::ui::plot_area::reference_arrow;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TorApp::headless(&write_nemo_like(dir.path()));
+        torcdf_core::fixtures::pair_detected(&app.files[0].nc);
+        app.apply(Action::Select(Selection::Var(1, "/thetao".into())));
+        app.apply(Action::SetArrowMode(ArrowMode::EastNorth));
+        let v = app.view.as_mut().unwrap();
+        assert!(v.base.is_some(), "arrows over thetao");
+        let mut pair = (**v.vector.as_ref().unwrap()).clone();
+        pair.units = Some("m s-1".into());
+        v.vector = Some(Arc::new(pair));
+        v.var.attrs.retain(|a| a.name != "units");
+        v.var.attrs.push(torcdf_core::Attr { name: "units".into(), value: torcdf_core::AttrValue::Text("K".into()) });
+        v.arrows.as_mut().unwrap().p95 = Some(1.0);
+        let units = |v: &VarView| reference_arrow(v, true).expect("reference").units.to_string();
+        assert_eq!(units(v), "m s-1");
+        // Arrows whose units are unknown get none, rather than another variable's.
+        let mut pair = (**v.vector.as_ref().unwrap()).clone();
+        pair.units = None;
+        v.vector = Some(Arc::new(pair));
+        assert_eq!(units(v), "");
+    }
+
     #[test]
     fn layer_kept_on_same_grid_hidden_on_other() {
         let dir = tempfile::tempdir().unwrap();

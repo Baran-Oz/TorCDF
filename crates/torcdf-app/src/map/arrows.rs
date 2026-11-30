@@ -201,11 +201,8 @@ pub fn build_arrows(input: &ArrowInput) -> ArrowSet {
             continue;
         }
         let Some((pos, dir)) = place(input, cell, east, north) else { continue };
-        let mag = match slice.data.get(at) {
-            Some(&m) if m.is_finite() => m,
-            _ => east.hypot(north),
-        };
-        instances.push(ArrowInstance { pos, dir, mag, _pad: 0.0 });
+        // Not `slice.data`: over another variable, that is what is coloured.
+        instances.push(ArrowInstance { pos, dir, mag: east.hypot(north), _pad: 0.0 });
     }
     let p95 = p95(instances.iter().map(|i| i.mag));
     ArrowSet { instances, p95 }
@@ -350,6 +347,25 @@ mod tests {
             cells: vec![(1, 2)],
         };
         assert_eq!(build_arrows(&input).instances[0].mag, 6.0);
+    }
+
+    /// Arrows over another variable (wind over temperature): lengths are
+    /// the vector's, whatever the coloured values are, missing included.
+    #[test]
+    fn lengths_do_not_follow_the_coloured_variable() {
+        let spec = TileSpec { start: [0, 0], count: [1, 3], stride: [1, 1] };
+        let (_, s) = tile(spec, vec![3.0, 6.0, 9.0], vec![4.0, 8.0, 12.0]);
+        let mut s = Arc::try_unwrap(s).ok().expect("sole owner");
+        s.data = vec![280.0, -5.0, f32::NAN];
+        let input = ArrowInput {
+            space: ArrowSpace::Map(Projection::Equirectangular),
+            tiles: vec![(spec, Arc::new(s))],
+            lonlat: Arc::new(|iy, ix| Some((ix as f64, iy as f64))),
+            cells: vec![(0, 0), (0, 1), (0, 2)],
+        };
+        let set = build_arrows(&input);
+        assert_eq!(set.instances.iter().map(|i| i.mag).collect::<Vec<_>>(), [5.0, 10.0, 15.0]);
+        assert_eq!(set.p95, Some(10.0));
     }
 
     #[test]
