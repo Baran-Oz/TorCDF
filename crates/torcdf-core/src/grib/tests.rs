@@ -287,6 +287,21 @@ fn soil_layers() {
     assert_eq!(var(&open(&[layer(1, 4, 1.0)]).1, "TMP_1_4m").dims[0], "time");
 }
 
+/// Codes from 192 on belong to the centre: the same one must not be named
+/// alike everywhere, and an unknown centre's keeps its numbers.
+#[test]
+fn local_codes_belong_to_their_centre() {
+    let name = |center, d, c, n| params::grib2(center, d, c, n).map(|p| p.0);
+    assert_eq!(name(7, 0, 1, 193), Some("CFRZR"));
+    assert_eq!(name(98, 0, 1, 193), Some("tp"));
+    assert_eq!(name(78, 0, 1, 193), None);
+    assert_eq!(name(98, 0, 0, 0), Some("TMP"));
+    // Mean sea level pressure, coded as plain pressure there.
+    let (_d, f) = open(&[instant((3, 0), 0, (101, 0), 1.0), instant((3, 0), 0, (1, 0), 2.0)]);
+    near(&all(&f, "PRMSL"), &ramp(1.0));
+    near(&all(&f, "PRES"), &ramp(2.0));
+}
+
 /// Every packing the reader claims gives the values that were written.
 #[test]
 fn packings() {
@@ -521,4 +536,79 @@ fn real_file_equals_its_netcdf() {
     }
     assert!(compared > 0, "nothing in common");
     eprintln!("{compared} values compared in {:?}", t.elapsed());
+}
+
+/// A real NOAA file's names against its published inventory, field by field:
+/// `TORCDF_GRIB_IDX` is the file, its inventory the same name ending `.idx`.
+#[test]
+fn real_names_equal_inventory() {
+    let Ok(p) = std::env::var("TORCDF_GRIB_IDX") else {
+        eprintln!("TORCDF_GRIB_IDX not set; skipping");
+        return;
+    };
+    let idx = std::fs::read_to_string(Path::new(&p).with_extension("idx")).unwrap();
+    let want: Vec<&str> = idx.lines().map(|l| l.split(':').nth(3).unwrap()).collect();
+    let f = NcFile::open(Path::new(&p)).unwrap();
+    let crate::open::Backend::Grib(g) = &f.backend else { panic!() };
+    let (mut wrong, mut unnamed) = (Vec::new(), std::collections::BTreeSet::new());
+    for (path, v) in &g.vars {
+        for id in v.fields.iter().flatten() {
+            let name = path.trim_start_matches(['/', 'v']);
+            if name.starts_with("ar") {
+                unnamed.insert(format!("{path} = {}", want[*id as usize]));
+            } else if name.split('_').next() != Some(want[*id as usize].replace('-', "").as_str()) {
+                wrong.push(format!("{path}: {}", want[*id as usize]));
+            }
+        }
+    }
+    eprintln!("unnamed: {unnamed:#?}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A real GRIB file against another decoder's values: `TORCDF_GRIB_RAW` is a
+/// GRIB file and `<it>.raw` its fields as float32, north up, 9999 missing:
+/// `gdal_translate -of ENVI -ot Float32 --config GRIB_NORMALIZE_UNITS NO
+/// --config GRIB_ADJUST_LONGITUDE_RANGE NO in.grib2 in.grib2.raw`.
+#[test]
+fn real_file_equals_gdal() {
+    let Ok(p) = std::env::var("TORCDF_GRIB_RAW") else {
+        eprintln!("TORCDF_GRIB_RAW not set; skipping");
+        return;
+    };
+    let raw = std::fs::read(format!("{p}.raw")).unwrap();
+    let f = NcFile::open(Path::new(&p)).unwrap();
+    let crate::open::Backend::Grib(g) = &f.backend else { panic!() };
+    for a in &f.meta.root.attrs {
+        eprintln!("{a:?}");
+    }
+    let (mut n_fields, mut n_values) = (0, 0usize);
+    for v in f.meta.all_vars() {
+        let Some(fv) = g.vars.get(&v.path) else { continue };
+        eprintln!("{} {:?} {:?}", v.name, v.dims, v.shape);
+        let data = all(&f, &v.name);
+        let cells = fv.ny * fv.nx;
+        for (k, id) in fv.fields.iter().enumerate() {
+            let Some(id) = id else { continue };
+            let grid = g.grids.iter().find(|g| g.0.shape() == (fv.nx, fv.ny)).unwrap();
+            let up = grid.0.scanning_mode().unwrap() & 0x40 != 0;
+            let mut worst = 0f32;
+            for (i, x) in data[k * cells..(k + 1) * cells].iter().enumerate() {
+                let (y, c) = (i / fv.nx, i % fv.nx);
+                let row = if up { fv.ny - 1 - y } else { y };
+                let at = (*id as usize * cells + row * fv.nx + c) * 4;
+                let want = f32::from_le_bytes(raw[at..at + 4].try_into().unwrap());
+                // Files with embedded missing values keep their own marker.
+                let want = if want > 9.99e20 { 9999.0 } else { want };
+                if want == 9999.0 || x.is_nan() {
+                    assert!(want == 9999.0 && x.is_nan(), "{} field {id} value {i}: {x} vs {want}", v.name);
+                } else {
+                    worst = worst.max((x - want).abs() / want.abs().max(1.0));
+                }
+            }
+            assert!(worst < 2e-6, "{} field {id} differs by {worst} of the value", v.name);
+            n_fields += 1;
+            n_values += cells;
+        }
+    }
+    eprintln!("{n_fields} fields, {n_values} values equal");
 }

@@ -142,7 +142,11 @@ pub(super) fn describe(m: &Message, id: u32) -> Result<Field, String> {
     let discipline = m.parameter().discipline.unwrap_or(255);
     f.key.code = Code::Two {
         // Only local codes mean different things at different centres.
-        center: if p.parameter_number >= 192 || p.parameter_category >= 192 { m.center_id() } else { 0 },
+        center: if [discipline, p.parameter_category, p.parameter_number].iter().any(|&c| c >= 192) {
+            m.center_id()
+        } else {
+            0
+        },
         discipline,
         category: p.parameter_category,
         number: p.parameter_number,
@@ -422,11 +426,7 @@ pub(super) fn build(mut fields: Vec<Field>, note: Option<String>) -> Built {
     let mut b = Builder::default();
     let mut dims_of: HashMap<usize, GridDims> = HashMap::new();
     for (key, group) in groups {
-        if !dims_of.contains_key(&key.grid) {
-            let d = grid_dims(&mut b, key.grid, &grids[key.grid]);
-            dims_of.insert(key.grid, d);
-        }
-        let g = &dims_of[&key.grid];
+        let g = &*dims_of.entry(key.grid).or_insert_with(|| grid_dims(&mut b, key.grid, &grids[key.grid]));
         for (part, runs) in split(group) {
             variable(&mut b, key, &part, runs, g, &grids[key.grid]);
         }
@@ -450,7 +450,9 @@ fn variable(b: &mut Builder, key: &Key, fields: &[&Field], runs: bool, g: &GridD
     let edition = if matches!(key.code, Code::One { .. }) { 1 } else { 2 };
     let param = match key.code {
         Code::One { center, table, number } => params::grib1(center, table, number),
-        Code::Two { discipline, category, number, .. } => params::grib2(discipline, category, number),
+        // Pressure at mean sea level (ECMWF) is what others call PRMSL.
+        Code::Two { discipline: 0, category: 3, number: 0, .. } if key.surfaces.0 == 101 => params::grib2(0, 0, 3, 1),
+        Code::Two { center, discipline, category, number } => params::grib2(center, discipline, category, number),
     };
     let unnamed = match key.code {
         Code::One { table, number, .. } => format!("var{table}_{number}"),
@@ -470,7 +472,7 @@ fn variable(b: &mut Builder, key: &Key, fields: &[&Field], runs: bool, g: &GridD
     // ---- name and description
     let (short_name, long, units, standard) = param.unwrap_or((&unnamed, "", "", ""));
     let mut name = short_name.to_string();
-    let mut long = if long.is_empty() { format!("GRIB parameter {}", &unnamed[3..].replace('_', ".")) } else { long.into() };
+    let mut long = if long.is_empty() { format!("GRIB parameter {}", unnamed[3..].replace('_', ".")) } else { long.into() };
     let valued = has_values(edition, key.surfaces.0);
     if levels.len() > 1 {
         if !surface.suffix.is_empty() {

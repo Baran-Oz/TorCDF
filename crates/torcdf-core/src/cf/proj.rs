@@ -610,6 +610,14 @@ mod tests {
         assert!(Projected::new(&ProjParams::new(Method::Lambert)).is_none(), "cone constant 0");
     }
 
+    /// A corner of a real mesh, as PROJ (GDAL's gdaltransform) places it.
+    #[test]
+    fn agrees_with_proj() {
+        let Crs::Projected(p) = from_epsg(32631).unwrap() else { panic!() };
+        let (lon, lat) = p.inverse(305_168.94, 5_519_276.5);
+        assert!((lon - 0.292_808_231_339_357).abs() < 1e-10 && (lat - 49.794_295_740_756_3).abs() < 1e-10, "{lon} {lat}");
+    }
+
     const UTM31: &str = concat!(
         r#"PROJCS["WGS 84 / UTM zone 31N",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,"#,
         r#"298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0],"#,

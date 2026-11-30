@@ -5,8 +5,8 @@
 /// A parameter: short name, description, units, CF standard name ("" if none).
 pub(super) type Param = (&'static str, &'static str, &'static str, &'static str);
 
-/// GRIB2: discipline, category, number (code table 4.2).
-pub(super) fn grib2(discipline: u8, category: u8, number: u8) -> Option<Param> {
+/// WMO's GRIB2 parameters: discipline, category, number (code table 4.2).
+fn wmo2(discipline: u8, category: u8, number: u8) -> Option<Param> {
     Some(match (discipline, category, number) {
         // Temperature
         (0, 0, 0) => ("TMP", "Temperature", "K", "air_temperature"),
@@ -39,11 +39,6 @@ pub(super) fn grib2(discipline: u8, category: u8, number: u8) -> Option<Param> {
         (0, 1, 25) => ("SNMR", "Snow mixing ratio", "kg kg-1", ""),
         (0, 1, 32) => ("GRLE", "Graupel mixing ratio", "kg kg-1", ""),
         (0, 1, 52) => ("TPRATE", "Total precipitation rate", "kg m-2 s-1", "precipitation_flux"),
-        (0, 1, 192) => ("CRAIN", "Categorical rain", "1", ""),
-        (0, 1, 193) => ("CFRZR", "Categorical freezing rain", "1", ""),
-        (0, 1, 194) => ("CICEP", "Categorical ice pellets", "1", ""),
-        (0, 1, 195) => ("CSNOW", "Categorical snow", "1", ""),
-        (0, 1, 196) => ("CPRAT", "Convective precipitation rate", "kg m-2 s-1", ""),
         // Momentum
         (0, 2, 0) => ("WDIR", "Wind direction (from which blowing)", "degree", "wind_from_direction"),
         (0, 2, 1) => ("WIND", "Wind speed", "m s-1", "wind_speed"),
@@ -63,9 +58,6 @@ pub(super) fn grib2(discipline: u8, category: u8, number: u8) -> Option<Param> {
         (0, 2, 22) => ("GUST", "Wind speed (gust)", "m s-1", "wind_speed_of_gust"),
         (0, 2, 23) => ("UGUST", "U component of wind (gust)", "m s-1", ""),
         (0, 2, 24) => ("VGUST", "V component of wind (gust)", "m s-1", ""),
-        (0, 2, 192) => ("VWSH", "Vertical speed shear", "s-1", ""),
-        (0, 2, 194) => ("USTM", "U component of storm motion", "m s-1", ""),
-        (0, 2, 195) => ("VSTM", "V component of storm motion", "m s-1", ""),
         // Mass
         (0, 3, 0) => ("PRES", "Pressure", "Pa", "air_pressure"),
         (0, 3, 1) => ("PRMSL", "Pressure reduced to mean sea level", "Pa", "air_pressure_at_mean_sea_level"),
@@ -75,19 +67,13 @@ pub(super) fn grib2(discipline: u8, category: u8, number: u8) -> Option<Param> {
         (0, 3, 6) => ("DIST", "Geometric height", "m", ""),
         (0, 3, 10) => ("DEN", "Density", "kg m-3", "air_density"),
         (0, 3, 18) => ("HPBL", "Planetary boundary layer height", "m", "atmosphere_boundary_layer_thickness"),
-        (0, 3, 192) => ("MSLET", "Mean sea level pressure (Eta reduction)", "Pa", ""),
-        (0, 3, 196) => ("HPBL", "Planetary boundary layer height", "m", "atmosphere_boundary_layer_thickness"),
         // Radiation and cloud
         (0, 4, 7) => ("DSWRF", "Downward short-wave radiation flux", "W m-2", ""),
         (0, 4, 8) => ("USWRF", "Upward short-wave radiation flux", "W m-2", ""),
         (0, 4, 9) => ("NSWRF", "Net short-wave radiation flux", "W m-2", ""),
-        (0, 4, 192) => ("DSWRF", "Downward short-wave radiation flux", "W m-2", ""),
-        (0, 4, 193) => ("USWRF", "Upward short-wave radiation flux", "W m-2", ""),
         (0, 5, 3) => ("DLWRF", "Downward long-wave radiation flux", "W m-2", ""),
         (0, 5, 4) => ("ULWRF", "Upward long-wave radiation flux", "W m-2", ""),
         (0, 5, 5) => ("NLWRF", "Net long-wave radiation flux", "W m-2", ""),
-        (0, 5, 192) => ("DLWRF", "Downward long-wave radiation flux", "W m-2", ""),
-        (0, 5, 193) => ("ULWRF", "Upward long-wave radiation flux", "W m-2", ""),
         (0, 6, 1) => ("TCDC", "Total cloud cover", "%", "cloud_area_fraction"),
         (0, 6, 2) => ("CDCON", "Convective cloud cover", "%", ""),
         (0, 6, 3) => ("LCDC", "Low cloud cover", "%", "low_type_cloud_area_fraction"),
@@ -98,27 +84,27 @@ pub(super) fn grib2(discipline: u8, category: u8, number: u8) -> Option<Param> {
         (0, 7, 6) => ("CAPE", "Convective available potential energy", "J kg-1", ""),
         (0, 7, 7) => ("CIN", "Convective inhibition", "J kg-1", ""),
         (0, 7, 8) => ("HLCY", "Storm relative helicity", "m2 s-2", ""),
-        (0, 7, 192) => ("LFTX", "Surface lifted index", "K", ""),
-        (0, 7, 193) => ("4LFTX", "Best (4 layer) lifted index", "K", ""),
         // Trace gases, radar, physical properties
         (0, 14, 0) => ("TOZNE", "Total ozone", "DU", ""),
         (0, 14, 1) => ("O3MR", "Ozone mixing ratio", "kg kg-1", ""),
-        (0, 14, 192) => ("O3MR", "Ozone mixing ratio", "kg kg-1", ""),
         (0, 16, 4) => ("REFD", "Reflectivity", "dBZ", ""),
         (0, 16, 5) => ("REFC", "Composite reflectivity", "dBZ", ""),
-        (0, 16, 195) => ("REFD", "Derived radar reflectivity", "dBZ", ""),
-        (0, 16, 196) => ("REFC", "Composite reflectivity", "dBZ", ""),
         (0, 19, 0) => ("VIS", "Visibility", "m", "visibility_in_air"),
         (0, 19, 1) => ("ALBDO", "Albedo", "%", "surface_albedo"),
         // Hydrology and land surface
         (1, 0, 5) => ("BGRUN", "Baseflow-groundwater runoff", "kg m-2", ""),
         (1, 0, 6) => ("SSRUN", "Storm surface runoff", "kg m-2", ""),
-        (1, 0, 193) => ("WATR", "Water runoff", "kg m-2", ""),
+        (0, 1, 37) => ("CPRAT", "Convective precipitation rate", "kg m-2 s-1", ""),
+        (0, 1, 39) => ("CPOFP", "Percent frozen precipitation", "%", ""),
+        (10, 2, 6) => ("ICEG", "Ice growth rate", "m s-1", ""),
+        (10, 2, 8) => ("ICETMP", "Ice temperature", "K", "sea_ice_temperature"),
+        (2, 0, 5) => ("WATR", "Water runoff", "kg m-2", ""),
+        (2, 3, 0) => ("SOTYP", "Soil type", "1", ""),
+        (2, 4, 2) => ("HINDEX", "Haines index", "1", ""),
         (2, 0, 0) => ("LAND", "Land cover (1 = land, 0 = sea)", "1", "land_binary_mask"),
         (2, 0, 1) => ("SFCR", "Surface roughness", "m", "surface_roughness_length"),
         (2, 0, 2) => ("TSOIL", "Soil temperature", "K", "soil_temperature"),
         (2, 0, 4) => ("VEG", "Vegetation", "%", ""),
-        (2, 0, 192) => ("SOILW", "Volumetric soil moisture content", "1", ""),
         // Ocean waves
         (10, 0, 3) => {
             ("HTSGW", "Significant height of combined wind waves and swell", "m", "sea_surface_wave_significant_height")
@@ -149,6 +135,62 @@ pub(super) fn grib2(discipline: u8, category: u8, number: u8) -> Option<Param> {
         (10, 4, 21) => ("SALTY", "Salinity", "1e-3", "sea_water_practical_salinity"),
         _ => return None,
     })
+}
+
+/// NCEP's own codes (numbers from 192).
+fn ncep2(discipline: u8, category: u8, number: u8) -> Option<Param> {
+    Some(match (discipline, category, number) {
+        (0, 1, 192) => ("CRAIN", "Categorical rain", "1", ""),
+        (0, 1, 193) => ("CFRZR", "Categorical freezing rain", "1", ""),
+        (0, 1, 194) => ("CICEP", "Categorical ice pellets", "1", ""),
+        (0, 1, 195) => ("CSNOW", "Categorical snow", "1", ""),
+        (0, 1, 196) => ("CPRAT", "Convective precipitation rate", "kg m-2 s-1", ""),
+        (0, 2, 192) => ("VWSH", "Vertical speed shear", "s-1", ""),
+        (0, 2, 194) => ("USTM", "U component of storm motion", "m s-1", ""),
+        (0, 2, 195) => ("VSTM", "V component of storm motion", "m s-1", ""),
+        (0, 3, 192) => ("MSLET", "Mean sea level pressure (Eta reduction)", "Pa", ""),
+        (0, 3, 196) => ("HPBL", "Planetary boundary layer height", "m", "atmosphere_boundary_layer_thickness"),
+        (0, 4, 192) => ("DSWRF", "Downward short-wave radiation flux", "W m-2", ""),
+        (0, 4, 193) => ("USWRF", "Upward short-wave radiation flux", "W m-2", ""),
+        (0, 5, 192) => ("DLWRF", "Downward long-wave radiation flux", "W m-2", ""),
+        (0, 5, 193) => ("ULWRF", "Upward long-wave radiation flux", "W m-2", ""),
+        (0, 7, 192) => ("LFTX", "Surface lifted index", "K", ""),
+        (0, 7, 193) => ("4LFTX", "Best (4 layer) lifted index", "K", ""),
+        (0, 14, 192) => ("O3MR", "Ozone mixing ratio", "kg kg-1", ""),
+        (0, 16, 195) => ("REFD", "Derived radar reflectivity", "dBZ", ""),
+        (0, 16, 196) => ("REFC", "Composite reflectivity", "dBZ", ""),
+        (1, 0, 193) => ("WATR", "Water runoff", "kg m-2", ""),
+        (2, 0, 192) => ("SOILW", "Volumetric soil moisture content", "1", ""),
+        (0, 1, 200) => ("PEVPR", "Potential evaporation rate", "W m-2", ""),
+        (0, 2, 197) => ("FRICV", "Friction velocity", "m s-1", ""),
+        (0, 2, 224) => ("VRATE", "Ventilation rate", "m2 s-1", ""),
+        (0, 3, 194) => ("UGWD", "Zonal flux of gravity wave stress", "N m-2", ""),
+        (0, 3, 195) => ("VGWD", "Meridional flux of gravity wave stress", "N m-2", ""),
+        (0, 3, 200) => ("PLPL", "Pressure of level from which parcel was lifted", "Pa", ""),
+        (0, 6, 193) => ("CWORK", "Cloud work function", "J kg-1", ""),
+        (0, 6, 201) => ("SUNSD", "Sunshine duration", "s", ""),
+        (2, 0, 193) => ("GFLUX", "Ground heat flux", "W m-2", ""),
+        (2, 0, 196) => ("CNWAT", "Plant canopy surface water", "kg m-2", ""),
+        (2, 0, 201) => ("WILT", "Wilting point", "1", ""),
+        (2, 3, 192) => ("SOILL", "Liquid volumetric soil moisture (non-frozen)", "1", ""),
+        (2, 3, 203) => ("FLDCP", "Field capacity", "1", ""),
+        _ => return None,
+    })
+}
+
+/// GRIB2 parameter of `center`. Categories and numbers from 192 are each
+/// centre's own: the same code is freezing rain at NCEP and total
+/// precipitation at ECMWF, so they are only named for centres known here.
+pub(super) fn grib2(center: u16, discipline: u8, category: u8, number: u8) -> Option<Param> {
+    if discipline < 192 && category < 192 && number < 192 {
+        return wmo2(discipline, category, number);
+    }
+    match (center, discipline, category, number) {
+        // NCEP and the NOAA centres that share its tables.
+        (7 | 8 | 54 | 59 | 161, ..) => ncep2(discipline, category, number),
+        (98, 0, 1, 193) => Some(("tp", "Total precipitation", "m", "")),
+        _ => None,
+    }
 }
 
 /// ECMWF's GRIB1 table 128, with the names its netCDF files use.
@@ -307,7 +349,7 @@ fn wmo1(number: u8) -> Option<Param> {
         122 => (0, 0, 11),
         _ => return None,
     };
-    grib2(d, c, n)
+    wmo2(d, c, n)
 }
 
 /// GRIB1: originating centre, table version, number.
