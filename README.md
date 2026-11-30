@@ -21,7 +21,7 @@ Python, no runtime. The netCDF-C and HDF5 libraries are built into the single `t
   and ensemble member; regular, Gaussian, rotated, Lambert, polar stereographic, Mercator and Albers grids and all common
   packings (simple, complex, JPEG 2000, PNG, CCSDS) are read.
 - **Meshes:** unstructured (UGRID) triangle and polygon meshes are drawn on the map, including projected coordinates
-  (UTM and other common projections).
+  (UTM and other common projections). Turn on **Mesh lines** to see the triangles themselves.
 - **Export:** PNG images of the plot.
 - **Looks:** light and dark.
 
