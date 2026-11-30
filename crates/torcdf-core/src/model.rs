@@ -33,6 +33,8 @@ pub enum FileFormat {
     /// Plain HDF5 read through the HDF5 library: netCDF-C refused the file
     /// or hid some of its datasets.
     Hdf5,
+    /// GRIB edition 1 or 2, arranged as variables (see `grib`).
+    Grib,
 }
 
 #[derive(Debug, Clone, PartialEq)]

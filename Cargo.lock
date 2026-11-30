@@ -195,6 +195,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "anyhow"
+version = "1.0.105"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
+
+[[package]]
 name = "approx"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1486,6 +1492,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "grib-aec"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9bd656617fb344d1b7fa7db3055d5c9ecaec4343a8320cca6b7025e5537919d5"
+dependencies = [
+ "cc",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "grib-core"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4e129edb4fde972e46a159edd6227ee9f2762c93db74547b7536f38ed936287"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "grib-reader"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "156d2006ecfc7473359c5a9a7c91bdb30cf78341c7dea36ef5f81c6544bdd4ca"
+dependencies = [
+ "grib-aec",
+ "grib-core",
+ "jpeg2k",
+ "memchr",
+ "memmap2",
+ "ndarray",
+ "png",
+]
+
+[[package]]
+name = "grib-writer"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb3bdcc41d70e070eb553a40643272a5b5b7f3edd306c2393534df2b6fcc99d1"
+dependencies = [
+ "grib-aec",
+ "grib-core",
+ "openjpeg-sys",
+ "png",
+]
+
+[[package]]
 name = "guillotiere"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1796,6 +1848,18 @@ checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
 dependencies = [
  "getrandom 0.4.3",
  "libc",
+]
+
+[[package]]
+name = "jpeg2k"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be2982db6b9f254c9df44d89bcfdc758924d538f576d9649f5b10008150f2a60"
+dependencies = [
+ "anyhow",
+ "log",
+ "openjpeg-sys",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -2574,6 +2638,16 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "openjpeg-sys"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92682cb92e7b01e2c020cf8ec12f3374558924bb24621df1112d8a7c93d419ef"
+dependencies = [
+ "cc",
+ "libc",
+]
 
 [[package]]
 name = "openssl-src"
@@ -3713,6 +3787,8 @@ version = "0.1.1"
 dependencies = [
  "approx",
  "crossbeam-channel",
+ "grib-reader",
+ "grib-writer",
  "hdf5-metno-sys",
  "libdeflater",
  "lru",

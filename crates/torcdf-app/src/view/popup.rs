@@ -450,8 +450,8 @@ impl Popup {
     }
 
     /// Whether its file can be extracted from (netCDF, not plain HDF5).
-    pub fn is_netcdf(&self) -> bool {
-        self.nc.is_netcdf()
+    pub fn can_extract(&self) -> bool {
+        self.nc.can_extract()
     }
 }
 

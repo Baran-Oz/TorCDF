@@ -13,6 +13,8 @@ pub(crate) enum Backend {
     Netcdf(netcdf::File),
     /// Plain HDF5 that netCDF-C refused, or hid some datasets of.
     Hdf5(H5File),
+    /// GRIB, through TorCDF's own arrangement of its fields.
+    Grib(Box<crate::grib::GribData>),
 }
 
 /// An open file: its structure plus the handle used for later reads.
@@ -57,12 +59,13 @@ impl NcFile {
         matches!(self.backend, Backend::Hdf5(_))
     }
 
-    /// The netCDF-C handle; an error for files read through HDF5 (only
+    /// The netCDF-C handle; an error for files read another way (only
     /// their numbers can be read, through [`NcFile::read_slice`] and co.).
     pub(crate) fn netcdf(&self) -> Result<&netcdf::File, String> {
         match &self.backend {
             Backend::Netcdf(f) => Ok(f),
             Backend::Hdf5(_) => Err("text values of plain HDF5 files cannot be read yet".into()),
+            Backend::Grib(_) => Err("GRIB files hold no text values".into()),
         }
     }
 
@@ -71,8 +74,12 @@ impl NcFile {
     ///
     /// netCDF-C is tried first. When it refuses the file, or when the HDF5
     /// library finds more plottable datasets than netCDF-C shows numeric
-    /// variables (it hides some), the file is read through HDF5.
+    /// variables (it hides some), the file is read through HDF5. GRIB files
+    /// are told by their first bytes, whatever their name.
     pub fn open(path: &Path) -> Result<NcFile, CoreError> {
+        if crate::grib::looks_like_grib(path) {
+            return Self::open_grib(path);
+        }
         Self::open_netcdf(path).or_else(|nc_err| Self::open_hdf5(path).map_err(|_| nc_err))
     }
 
@@ -125,6 +132,14 @@ impl NcFile {
         }
         let meta = Dataset { path: path.to_path_buf(), file_size, format, root };
         Ok(Self::assemble(meta, Backend::Netcdf(file), cpath))
+    }
+
+    fn open_grib(path: &Path) -> Result<NcFile, CoreError> {
+        let open_err = |msg: String| CoreError::Open { path: path.to_path_buf(), msg };
+        let (data, root) = crate::grib::GribData::open(path).map_err(open_err)?;
+        let file_size = std::fs::metadata(path).map_err(|e| open_err(e.to_string()))?.len();
+        let meta = Dataset { path: path.to_path_buf(), file_size, format: FileFormat::Grib, root };
+        Ok(Self::assemble(meta, Backend::Grib(Box::new(data)), path.to_path_buf()))
     }
 
     /// Opens `path` through the HDF5 library alone: the first path

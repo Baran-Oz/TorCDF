@@ -909,7 +909,10 @@ impl TorApp {
                     self.dialog = Some(Job::spawn(&self.ctx, || {
                         rfd::FileDialog::new()
                             .set_title("Open netCDF / HDF5 files")
-                            .add_filter("netCDF / HDF5", &["nc", "nc4", "cdf", "h5", "hdf5", "he5"])
+                            .add_filter(
+                                "netCDF / HDF5 / GRIB",
+                                &["nc", "nc4", "cdf", "h5", "hdf5", "he5", "grib", "grib2", "grb", "grb2", "grib1", "grb1", "gb2"],
+                            )
                             .add_filter("All files", &["*"])
                             .pick_files()
                             .unwrap_or_default()
@@ -1544,7 +1547,7 @@ impl TorApp {
     /// pair). An open window for the same file keeps its choices.
     fn open_extract(&mut self, file: u64, var: Option<String>) {
         let Some(f) = self.files.iter().find(|f| f.id == file) else { return };
-        if !f.nc.is_netcdf() {
+        if !f.nc.can_extract() {
             return;
         }
         let ticks = self.default_ticks(file, var);
@@ -1922,7 +1925,7 @@ impl TorApp {
     /// Opens the Save dialog for pop-up `id`'s point.
     fn save_popup_netcdf_dialog(&mut self, id: u64) {
         let Some(p) = self.popups.list.iter_mut().find(|p| p.id == id) else { return };
-        if p.saving() || !p.is_netcdf() {
+        if p.saving() || !p.can_extract() {
             return;
         }
         let Some(f) = self.files.iter().find(|f| f.id == p.file_id) else { return };
@@ -2214,7 +2217,7 @@ impl eframe::App for TorApp {
         // The plot's own PNG button hides while its picture is being taken.
         let capturing = self.shots.iter().any(|s| s.popup.is_none());
         let current_file = self.current_file();
-        let extract_ok = current_file.and_then(|id| self.files.iter().find(|f| f.id == id)).is_some_and(|f| f.nc.is_netcdf());
+        let extract_ok = current_file.and_then(|id| self.files.iter().find(|f| f.id == id)).is_some_and(|f| f.nc.can_extract());
         let recent = &self.settings.recent;
         egui::Panel::top("menu").show(ui, |ui| ui::menu_bar(ui, self.view.as_ref(), recent, current_file, extract_ok, &mut actions));
         if !self.errors.is_empty() {

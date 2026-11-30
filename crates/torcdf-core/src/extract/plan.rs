@@ -39,8 +39,8 @@ fn all_dims(g: &Group, out: &mut Vec<DimKey>) {
 }
 
 impl NcFile {
-    /// Whether the file is read through netCDF-C (Extract needs it).
-    pub fn is_netcdf(&self) -> bool {
+    /// Whether Extract can save from this file: netCDF and GRIB, not plain HDF5.
+    pub fn can_extract(&self) -> bool {
         !self.backend_is_hdf5()
     }
 
@@ -82,8 +82,8 @@ impl NcFile {
     /// The variables, dimensions and size `sel` saves.
     pub fn plan_extract(&self, sel: &Selection) -> Result<Plan, String> {
         const NONE: &str = "the selection holds no cells";
-        if !self.is_netcdf() {
-            return Err("Extract works on netCDF files".into());
+        if !self.can_extract() {
+            return Err(crate::extract::NOT_HDF5.into());
         }
         if sel.vars.is_empty() {
             return Err("no variable is ticked".into());
@@ -234,7 +234,7 @@ mod tests {
     fn plan_includes_coordinates() {
         let dir = tempfile::tempdir().unwrap();
         let nc = NcFile::open(&fixtures::write_nc4(dir.path())).unwrap();
-        assert!(nc.is_netcdf());
+        assert!(nc.can_extract());
         assert_eq!(nc.dim_key("/ocean/uo", "lat"), Some(key("/ocean", "lat")));
         let mut sel = Selection { vars: vec!["/ocean/uo".into()], ..Default::default() };
         sel.ranges.insert(key("/ocean", "time"), (3, 5));
@@ -268,9 +268,9 @@ mod tests {
         assert_eq!(nc.plan_extract(&sel).unwrap_err(), "the selection holds no cells");
 
         let h5 = NcFile::open(&fixtures::hdf5::write_hidden_h5(dir.path())).unwrap();
-        assert!(!h5.is_netcdf());
+        assert!(!h5.can_extract());
         let var = h5.meta.all_vars()[0].path.clone();
         let err = h5.plan_extract(&Selection { vars: vec![var], ..Default::default() }).unwrap_err();
-        assert_eq!(err, "Extract works on netCDF files");
+        assert_eq!(err, crate::extract::NOT_HDF5);
     }
 }

@@ -12,6 +12,8 @@ publish = false
 fixtures = []
 
 [dependencies]
+# JPEG 2000, PNG and CCSDS packing; no threads of its own.
+grib-reader = { version = "0.8", default-features = false, features = ["codecs"] }
 crossbeam-channel = "0.5.17"
 hdf5-metno-sys = "0.12"
 libdeflater = "1"
@@ -24,5 +26,7 @@ thiserror = "2"
 
 [dev-dependencies]
 torcdf-core = { path = ".", features = ["fixtures"] }
+# Writes the GRIB test files.
+grib-writer = { version = "0.8", features = ["codecs"] }
 tempfile = "3"
 approx = "0.5"

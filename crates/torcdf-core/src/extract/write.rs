@@ -5,7 +5,7 @@
 
 use super::plan::parent_of;
 use super::{DimKey, Plan, PlanVar};
-use crate::open::{RawHandle, nc_message};
+use crate::open::{Backend, RawHandle, nc_message};
 use crate::{NcFile, SliceRequest};
 use netcdf_sys as sys;
 use std::collections::HashMap;
@@ -144,15 +144,19 @@ fn write_with_budget(
     progress: &dyn Fn(f32) -> bool,
     budget: usize,
 ) -> Result<Vec<String>, String> {
-    if !file.is_netcdf() {
-        return Err("Extract works on netCDF files".into());
+    if !file.can_extract() {
+        return Err(super::NOT_HDF5.into());
     }
     if let (Ok(a), Ok(b)) = (std::fs::canonicalize(out), std::fs::canonicalize(&file.meta.path))
         && a == b
     {
         return Err("the file being read cannot be replaced".into());
     }
-    let input = RawHandle::open(&file.c_path)?;
+    // GRIB has no netCDF handle: its variables are written from their description.
+    let input = match &file.backend {
+        Backend::Grib(_) => None,
+        _ => Some(RawHandle::open(&file.c_path)?),
+    };
     let (c_tmp, tmp) = temp_paths(out)?;
     let c = cstr(c_tmp.to_str().ok_or("the folder name cannot be passed to netCDF")?)?;
     let mut ncid = 0;
@@ -161,7 +165,7 @@ fn write_with_budget(
     })?;
     let mut outf = OutFile { ncid, open: true, tmp: tmp.clone(), keep: false };
     let mut skipped = plan.skipped.clone();
-    let mut w = Writer { input: input.0, out: ncid, gin: HashMap::new(), gout: HashMap::new(), skipped: &mut skipped };
+    let mut w = Writer { file, input: input.as_ref().map(|h| h.0), out: ncid, gin: HashMap::new(), gout: HashMap::new(), skipped: &mut skipped };
 
     w.groups(plan)?;
     let history = file
@@ -280,7 +284,9 @@ struct VarIds {
 }
 
 struct Writer<'a> {
-    input: c_int,
+    file: &'a NcFile,
+    /// `None` for GRIB.
+    input: Option<c_int>,
     out: c_int,
     gin: HashMap<String, c_int>,
     gout: HashMap<String, c_int>,
@@ -308,12 +314,21 @@ impl Writer<'_> {
         }
         paths.sort_by_key(|p| if p == "/" { 0 } else { p.matches('/').count() });
         for p in paths {
+            let Some(input) = self.input else {
+                // GRIB: one group, described by the metadata.
+                for a in &self.file.meta.root.attrs {
+                    self.put_attr(self.out, sys::NC_GLOBAL, a)?;
+                }
+                self.gin.insert(p.clone(), -1);
+                self.gout.insert(p, self.out);
+                continue;
+            };
             let gin = if p == "/" {
-                self.input
+                input
             } else {
                 let c = cstr(&p)?;
                 let mut g = 0;
-                call(&format!("group {p}"), || unsafe { sys::nc_inq_grp_full_ncid(self.input, c.as_ptr(), &mut g) })?;
+                call(&format!("group {p}"), || unsafe { sys::nc_inq_grp_full_ncid(input, c.as_ptr(), &mut g) })?;
                 g
             };
             let gout = if p == "/" {
@@ -358,6 +373,22 @@ impl Writer<'_> {
         })
     }
 
+    /// Writes an attribute from its description.
+    fn put_attr(&self, g: c_int, v: c_int, a: &crate::Attr) -> Result<(), String> {
+        let c = cstr(&a.name)?;
+        let what = format!("attribute {}", a.name);
+        match &a.value {
+            crate::AttrValue::Text(t) => self.put_text(g, v, &a.name, t),
+            crate::AttrValue::Texts(t) => self.put_text(g, v, &a.name, &t.join("\n")),
+            crate::AttrValue::Floats(x) => call(&what, || unsafe {
+                sys::nc_put_att_double(g, v, c.as_ptr(), sys::NC_DOUBLE, x.len(), x.as_ptr())
+            }),
+            crate::AttrValue::Ints(x) => call(&what, || unsafe {
+                sys::nc_put_att_longlong(g, v, c.as_ptr(), sys::NC_INT, x.len(), x.as_ptr())
+            }),
+        }
+    }
+
     fn dims(&mut self, plan: &Plan) -> Result<HashMap<DimKey, c_int>, String> {
         let mut ids = HashMap::new();
         for (k, len, unlimited) in &plan.dims {
@@ -380,7 +411,16 @@ impl Writer<'_> {
         let dims: Vec<c_int> = v.dims.iter().map(|k| dimids[k]).collect();
         let what = format!("variable {}", v.path);
         let (mut vin, mut xtype) = (-1, sys::NC_FLOAT);
-        if v.derived.is_none() {
+        // A variable written from its description: calculated, or from GRIB.
+        let made = match &v.derived {
+            Some(d) => Some(&d.info),
+            None if self.input.is_none() => self.file.meta.var(&v.path),
+            None => None,
+        };
+        if made.is_some_and(|i| i.dtype == crate::DType::F64) {
+            xtype = sys::NC_DOUBLE;
+        }
+        if made.is_none() {
             call(&what, || unsafe { sys::nc_inq_varid(gin, cname.as_ptr(), &mut vin) })?;
             call(&what, || unsafe {
                 sys::nc_inq_var(gin, vin, std::ptr::null_mut(), &mut xtype, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut())
@@ -400,8 +440,8 @@ impl Writer<'_> {
 
         // Chunking and compression: failures only cost size, never values.
         let clip = |chunk: &[usize]| -> Vec<usize> { chunk.iter().zip(&v.count).map(|(c, n)| (*c).min(*n).max(1)).collect() };
-        let (chunk, deflate) = match &v.derived {
-            Some(d) => match &d.info.storage {
+        let (chunk, deflate) = match made {
+            Some(info) => match &info.storage {
                 crate::Storage::Chunked { chunk, compressed } => (Some(clip(chunk)), compressed.then_some((1, 4))),
                 _ => (None, None),
             },
@@ -435,12 +475,14 @@ impl Writer<'_> {
             locked(|| unsafe { sys::nc_def_var_deflate(gout, vout, shuffle, 1, level) });
         }
 
-        match &v.derived {
-            Some(d) => {
-                for a in &d.info.attrs {
-                    if let Some(t) = a.value.as_str() {
-                        self.put_text(gout, vout, &a.name, t)?;
-                    }
+        match made {
+            Some(info) => {
+                for a in &info.attrs {
+                    self.put_attr(gout, vout, a)?;
+                }
+                // Coordinates hold no missing values.
+                if xtype == sys::NC_DOUBLE {
+                    return Ok(VarIds { gin, vin, gout, vout, xtype, elem });
                 }
                 let fill = cstr("_FillValue")?;
                 call(&what, || unsafe { sys::nc_put_att_float(gout, vout, fill.as_ptr(), sys::NC_FLOAT, 1, &CALC_FILL) })?;
@@ -463,9 +505,22 @@ impl Writer<'_> {
         n: usize,
     ) -> Result<(), String> {
         let what = format!("writing {}", v.path);
-        if let Some(d) = &v.derived {
-            let req = SliceRequest { var: v.path.clone(), start: start.to_vec(), count: cnt.to_vec(), stride: vec![1; cnt.len()] };
-            let s = file.read_derived(d, &req).map_err(|e| e.to_string())?;
+        let req = SliceRequest { var: v.path.clone(), start: start.to_vec(), count: cnt.to_vec(), stride: vec![1; cnt.len()] };
+        if let Backend::Grib(g) = &file.backend
+            && v.derived.is_none()
+            && g.is_coord(&v.path)
+        {
+            let data = g.read_f64(&req, cnt)?;
+            return call(&what, || unsafe {
+                sys::nc_put_vara_double(id.gout, id.vout, off.as_ptr(), cnt.as_ptr(), data.as_ptr())
+            });
+        }
+        if v.derived.is_some() || id.vin < 0 {
+            let s = match &v.derived {
+                Some(d) => file.read_derived(d, &req),
+                None => file.read_slice(&req),
+            }
+            .map_err(|e| e.to_string())?;
             let data: Vec<f32> = s.data.iter().map(|&x| if x.is_nan() { CALC_FILL } else { x }).collect();
             return call(&what, || unsafe {
                 sys::nc_put_vara_float(id.gout, id.vout, off.as_ptr(), cnt.as_ptr(), data.as_ptr())
