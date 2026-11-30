@@ -9,6 +9,7 @@ use std::sync::Arc;
 use torcdf_core::cf::{MeshData, MeshLocation};
 
 use super::mesh::CurvMesh;
+use super::projection::Projection;
 use super::valid_lonlat as valid;
 
 /// Texels per row of the value texture.
@@ -58,6 +59,58 @@ pub fn draw_mesh(m: &MeshData) -> CurvMesh {
             out
         }
     }
+}
+
+/// The outlines of the mesh's faces.
+pub struct MeshEdges {
+    /// LineList endpoints in world units, each edge once.
+    pub segments: Vec<[f32; 2]>,
+    /// Median length of an edge, in world units.
+    pub typical: f32,
+}
+
+/// Projects the edges of `m`. The cuts that make triangles of a polygon are
+/// not edges; an edge with an end that does not project is left out, and one
+/// across the seam is kept whole (see `render::lines::project_polylines`).
+pub fn edges(proj: Projection, m: &MeshData) -> MeshEdges {
+    use std::f64::consts::{PI, TAU};
+    // (edge, face) of every side of every triangle. Sorted, the two sides of
+    // a cut are neighbours: the same edge twice in one face.
+    let mut sides: Vec<(u32, u32, u32)> = Vec::with_capacity(m.tris.len() * 3);
+    for (t, &f) in m.tris.iter().zip(&m.tri_face) {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            sides.push((a.min(b), a.max(b), f));
+        }
+    }
+    sides.sort_unstable();
+    let mut segments = Vec::new();
+    let mut lengths = Vec::new();
+    for edge in sides.chunk_by(|x, y| (x.0, x.1) == (y.0, y.1)) {
+        if !edge.chunk_by(|x, y| x.2 == y.2).any(|same_face| same_face.len() == 1) {
+            continue;
+        }
+        let place = |n: u32| {
+            let (lon, lat) = (m.lon[n as usize], m.lat[n as usize]);
+            if valid(lon, lat) { proj.forward(lon, lat) } else { None }
+        };
+        let (Some(a), Some(mut b)) = (place(edge[0].0), place(edge[0].1)) else { continue };
+        if proj.wraps_x() {
+            let d = b[0] - a[0];
+            if d > PI {
+                b[0] -= TAU;
+            } else if d < -PI {
+                b[0] += TAU;
+            }
+        }
+        segments.push([a[0] as f32, a[1] as f32]);
+        segments.push([b[0] as f32, b[1] as f32]);
+        lengths.push((b[0] - a[0]).hypot(b[1] - a[1]) as f32);
+    }
+    let typical = match lengths.len() {
+        0 => 0.0,
+        n => *lengths.select_nth_unstable_by(n / 2, f32::total_cmp).1,
+    };
+    MeshEdges { segments, typical }
 }
 
 /// Longitude difference wrapped into [-180, 180).
@@ -310,6 +363,42 @@ mod tests {
         let f = draw_mesh(&mesh(2.0, MeshLocation::Face));
         assert_eq!((f.lonlat.len(), f.tris.clone()), (6, vec![[0, 1, 2], [3, 4, 5]]));
         assert_eq!(f.texel[3..], [[1.0, 0.0]; 3]);
+    }
+
+    /// The edges as node pairs, read back from their (equirectangular) ends.
+    fn edge_nodes(m: &MeshData) -> Vec<(usize, usize)> {
+        let node = |p: &[f32; 2]| {
+            let near = |i: &usize| {
+                let w = Projection::Equirectangular.forward(m.lon[*i], m.lat[*i]);
+                w.is_some_and(|w| (w[0] as f32 - p[0]).abs() < 1e-6 && (w[1] as f32 - p[1]).abs() < 1e-6)
+            };
+            (0..m.lon.len()).find(near).unwrap()
+        };
+        edges(Projection::Equirectangular, m).segments.chunks(2).map(|s| (node(&s[0]), node(&s[1]))).collect()
+    }
+
+    #[test]
+    fn edges_once_each_without_the_cuts() {
+        // Two triangles: the side they share is an edge, drawn once. The
+        // third triangle's node without a place drops its two sides.
+        assert_eq!(edge_nodes(&mesh(2.0, MeshLocation::Node)), [(0, 1), (0, 2), (0, 3), (1, 2), (2, 3)]);
+        // The same two triangles as one quadrilateral: the cut is not an edge.
+        let mut quad = (*mesh(2.0, MeshLocation::Node)).clone();
+        quad.tri_face = vec![0, 0, 1];
+        assert_eq!(edge_nodes(&quad), [(0, 1), (0, 3), (1, 2), (2, 3)]);
+        // A cut that is also the side of another face is an edge of that face.
+        quad.tris.push([0, 2, 1]);
+        quad.tri_face.push(7);
+        assert!(edge_nodes(&quad).contains(&(0, 2)));
+    }
+
+    #[test]
+    fn edges_across_the_date_line_stay_short() {
+        let e = edges(Projection::Equirectangular, &mesh(179.5, MeshLocation::Node));
+        assert!((e.typical - 1f32.to_radians()).abs() < 1e-4, "{}", e.typical);
+        assert!(e.segments.chunks(2).all(|s| (s[0][0] - s[1][0]).abs() < 0.02), "{:?}", e.segments);
+        let none = MeshData { lon: vec![], lat: vec![], tris: vec![], tri_face: vec![], location: MeshLocation::Node };
+        assert!(edges(Projection::Mercator, &none).segments.is_empty());
     }
 
     #[test]

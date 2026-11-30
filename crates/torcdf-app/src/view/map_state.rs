@@ -21,7 +21,7 @@ use crate::map::locate::CellLocator;
 use crate::map::mesh::{CurvMesh, MESH_MAX_SIDE, MeshVertex, build_mesh, project_mesh};
 use crate::map::projection::Projection;
 use crate::map::tiles::{TileSpec, plan_detail};
-use crate::map::trimesh::{MAX_TRIANGLES, TriIndex, draw_mesh, padded, texture_shape};
+use crate::map::trimesh::{MAX_TRIANGLES, MeshEdges, TriIndex, draw_mesh, edges, padded, texture_shape};
 use crate::render::image::UploadError;
 use crate::render::lines::{project_polylines, upload_lines};
 use crate::render::map_curv::{set_curvilinear_mesh, update_values, upload_curvilinear};
@@ -37,6 +37,7 @@ pub const MAP_DETAIL_IDS: [u64; 2] = [11, 12];
 pub const COAST_ID: u64 = 20;
 pub const BORDERS_ID: u64 = 21;
 pub const GRID_ID: u64 = 22;
+pub const EDGES_ID: u64 = 23;
 
 /// Cell centres per axis the camera fits to.
 const FIT_SAMPLES: usize = 32;
@@ -215,6 +216,8 @@ pub struct MapState {
     pub coast: bool,
     pub borders: bool,
     pub grid: bool,
+    /// Draw the outlines of the mesh's faces (meshes only).
+    pub mesh_lines: bool,
     /// Set once the locator job finishes.
     pub locator: Option<CellLocator>,
     fit_points: Vec<(f64, f64)>,
@@ -239,6 +242,10 @@ pub struct MapState {
     basemap_on_gpu: Option<Projection>,
     basemap_job: Option<(Projection, Job<BasemapLines>)>,
     grid_on_gpu: Option<GridKey>,
+    /// Projection of the mesh lines on the GPU, and their typical length.
+    edges_on_gpu: Option<(Projection, f32)>,
+    edges_job: Option<(Projection, Job<MeshEdges>)>,
+    edges_failed: Option<Projection>,
     grid_job: Option<(GridKey, Job<Vec<[f32; 2]>>)>,
     /// Keys whose job died: never started again for the same key.
     basemap_failed: Option<Projection>,
@@ -296,6 +303,7 @@ impl MapState {
             coast: true,
             borders: true,
             grid: true,
+            mesh_lines: false,
             locator: None,
             fit_points: Vec::new(),
             locator_job: None,
@@ -311,6 +319,9 @@ impl MapState {
             basemap_on_gpu: None,
             basemap_job: None,
             grid_on_gpu: None,
+            edges_on_gpu: None,
+            edges_job: None,
+            edges_failed: None,
             grid_job: None,
             basemap_failed: None,
             grid_failed: None,
@@ -541,6 +552,7 @@ impl MapState {
         self.coast = old.coast;
         self.borders = old.borders;
         self.grid = old.grid;
+        self.mesh_lines = old.mesh_lines;
         self.needs_fit = false;
     }
 
@@ -690,6 +702,34 @@ impl MapState {
                     self.basemap_failed = Some(p);
                     self.overlay_problem =
                         Some("Coastlines and borders could not be prepared, so they are hidden.".into());
+                }
+            }
+        }
+
+        // Mesh lines: once per projection, when first wanted.
+        if self.mesh_lines
+            && let Some(tri) = &self.tri
+            && self.edges_on_gpu.map(|e| e.0) != Some(proj)
+            && self.edges_failed != Some(proj)
+            && self.edges_job.as_ref().map(|j| j.0) != Some(proj)
+        {
+            let tri = tri.clone();
+            self.edges_job = Some((proj, Job::spawn(ctx, move || edges(proj, &tri))));
+        }
+        if let Some((p, job)) = &self.edges_job
+            && let Some(r) = job.poll()
+        {
+            let p = *p;
+            self.edges_job = None;
+            match r {
+                Ok(e) => {
+                    self.activity = "line upload";
+                    upload_lines(rs, EDGES_ID, &e.segments);
+                    self.edges_on_gpu = Some((p, e.typical));
+                }
+                Err(()) => {
+                    self.edges_failed = Some(p);
+                    self.overlay_problem = Some("Mesh lines could not be prepared, so they are hidden.".into());
                 }
             }
         }
@@ -994,6 +1034,15 @@ impl MapState {
     /// Coastlines and borders are on the GPU for the current projection.
     pub fn basemap_ready(&self) -> bool {
         self.basemap_on_gpu == Some(self.camera.proj)
+    }
+
+    /// How strongly to draw the mesh lines (0 to 1): in full when a typical
+    /// triangle is large on screen, fainter as they crowd together and would
+    /// hide the data. `None`: off, or not ready for this projection.
+    pub fn mesh_lines_strength(&self) -> Option<f32> {
+        let (proj, typical) = self.edges_on_gpu?;
+        let shown = self.mesh_lines && proj == self.camera.proj;
+        shown.then(|| (typical * self.camera.scale as f32 / 10.0).clamp(0.2, 1.0))
     }
 
     /// Grid lines are on the GPU for the current projection.
@@ -1312,6 +1361,31 @@ mod tests {
         map.fit_if_needed(rect());
         assert!((map.camera.screen_to_lonlat(rect().center(), rect()).unwrap().0 - 3.0).abs() < 0.2);
         assert!(map.drawable_overview().is_some());
+        // Mesh lines: off until asked for, then once per projection.
+        assert!(map.edges_job.is_none() && map.mesh_lines_strength().is_none());
+        map.mesh_lines = true;
+        wait("mesh lines", || {
+            map.prepare(&ctx, &rs, rect(), &v.coords, spec.count, Some(spec));
+            map.mesh_lines_strength().is_some()
+        });
+        assert_eq!(map.mesh_lines_strength(), Some(1.0), "two big faces fill the view");
+        let camera = map.camera;
+        map.camera.scale /= 1e4;
+        assert_eq!(map.mesh_lines_strength(), Some(0.2), "faint when crowded");
+        map.set_projection(Projection::Mercator);
+        assert_eq!(map.mesh_lines_strength(), None, "not yet for this projection");
+        wait("re-projected mesh lines", || {
+            map.prepare(&ctx, &rs, rect(), &v.coords, spec.count, Some(spec));
+            map.mesh_lines_strength().is_some()
+        });
+        map.set_projection(camera.proj);
+        map.camera = camera;
+        let mut again = MapState::for_mesh(5);
+        again.inherit_view(map);
+        assert!(again.mesh_lines, "kept when the same place is shown again");
+        map.mesh_lines = false;
+        assert_eq!(map.mesh_lines_strength(), None);
+
         // Node 4 is the eastern corner, at (4, 51.5).
         let loc = map.locator.as_ref().unwrap();
         let (iy, ix) = loc.nearest(3.95, 51.5).unwrap();

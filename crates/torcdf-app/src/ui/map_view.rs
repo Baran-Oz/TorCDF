@@ -24,7 +24,7 @@ use crate::view::arrow_state::{ArrowKey, IndexWindow, map_lonlat};
 use crate::view::defaults::AxisChoice;
 use crate::ui::popup::draw_markers;
 use crate::view::popup::{Popup, PopupSet};
-use crate::view::map_state::{BORDERS_ID, COAST_ID, GRID_ID, UploadFailure};
+use crate::view::map_state::{BORDERS_ID, COAST_ID, EDGES_ID, GRID_ID, UploadFailure};
 use crate::view::var_view::{Display, VarView};
 pub use crate::view::selection::lonlat_bounds;
 
@@ -234,6 +234,9 @@ pub fn show(
     }
     let overlay = crate::ui::theme::overlay_colours(ui.visuals().dark_mode);
     let line = |colour| LineParams { camera, colour, wrap };
+    if let Some(strength) = map.mesh_lines_strength() {
+        paint_lines(ui, rect, EDGES_ID, &line(overlay.mesh.gamma_multiply(strength)));
+    }
     if map.grid && map.grid_ready() {
         paint_lines(ui, rect, GRID_ID, &line(overlay.grid));
     }

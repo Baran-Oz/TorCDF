@@ -393,6 +393,10 @@ fn map_settings(ui: &mut egui::Ui, v: &mut VarView) {
     ui.checkbox(&mut map.coast, "Coastlines");
     ui.checkbox(&mut map.borders, "Borders");
     ui.checkbox(&mut map.grid, "Grid lines");
+    if map.mesh_tile().is_some() {
+        ui.checkbox(&mut map.mesh_lines, "Mesh lines")
+            .on_hover_text("Outline the triangles (or polygons) the data lies on; zoom in to see them clearly");
+    }
 }
 
 /// Value, lon/lat and slider positions under the pointer on the map; "—"
