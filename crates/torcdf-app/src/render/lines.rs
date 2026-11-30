@@ -82,7 +82,8 @@ pub struct LineParams {
 /// Paint one line set at most once per frame: its uniforms are per set.
 pub fn paint_lines(ui: &mut egui::Ui, rect: egui::Rect, id: u64, p: &LineParams) {
     let callback = LineCallback { id, params: *p };
-    ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, callback));
+    // Clipped to `rect`: the viewport is the whole framebuffer.
+    ui.painter_at(rect).add(egui_wgpu::Callback::new_paint_callback(rect, callback));
 }
 
 /// The `Lines` uniform of `lines.wgsl`: `Camera` (32 bytes) at 0, `vec4` colour

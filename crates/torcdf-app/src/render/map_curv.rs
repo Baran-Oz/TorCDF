@@ -107,14 +107,16 @@ pub fn update_values(
 /// Paint each tile id at most once per frame: its uniforms are per tile.
 pub fn paint_curvilinear(ui: &mut egui::Ui, rect: egui::Rect, tile: &MapTile, p: &MapParams) {
     let callback = CurvCallback { id: tile.id, params: *p, blend: false };
-    ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, callback));
+    // Clipped to `rect`: the viewport is the whole framebuffer.
+    ui.painter_at(rect).add(egui_wgpu::Callback::new_paint_callback(rect, callback));
 }
 
 /// Draws an unstructured mesh `tile`: the values of each triangle's corners
 /// blend across it, and a triangle with a missing one is not drawn.
 pub fn paint_mesh(ui: &mut egui::Ui, rect: egui::Rect, tile: &MapTile, p: &MapParams) {
     let callback = CurvCallback { id: tile.id, params: *p, blend: true };
-    ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, callback));
+    // Clipped to `rect`: the viewport is the whole framebuffer.
+    ui.painter_at(rect).add(egui_wgpu::Callback::new_paint_callback(rect, callback));
 }
 
 /// The `Params` uniform of `map_curv.wgsl`: `Camera` (32 bytes) at 0, `f32`

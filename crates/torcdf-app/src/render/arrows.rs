@@ -82,7 +82,8 @@ pub fn upload_arrows(rs: &egui_wgpu::RenderState, id: u64, instances: &[ArrowIns
 /// frame: its uniforms are per set.
 pub fn paint_arrows(ui: &mut egui::Ui, rect: egui::Rect, id: u64, p: &ArrowParams) {
     let callback = ArrowCallback { id, params: *p };
-    ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, callback));
+    // Clipped to `rect`: the viewport is the whole framebuffer.
+    ui.painter_at(rect).add(egui_wgpu::Callback::new_paint_callback(rect, callback));
 }
 
 /// The `Arrows` uniform of `arrows.wgsl`: `vec4` at 0, `vec2` at 16 and 24,
