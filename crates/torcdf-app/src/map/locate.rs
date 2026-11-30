@@ -4,6 +4,7 @@
 
 use rayon::prelude::*;
 
+use super::trimesh::TriIndex;
 use super::valid_lonlat as valid;
 use crate::render::map_regular::{lon_window_start, strictly_monotonic, unwrap_lon};
 
@@ -15,6 +16,8 @@ pub enum CellLocator {
     Regular { lat: Vec<f64>, lon: Vec<f64>, lon_start: f64 },
     /// Curvilinear grid with a lon/lat bucket index over its valid cells.
     Curvilinear(Curvi),
+    /// Unstructured mesh: one row holding every node (or face).
+    Mesh(TriIndex),
 }
 
 /// Bucket index of a curvilinear grid (row-major `lat`/`lon`, `ny * nx`).
@@ -218,12 +221,16 @@ impl CellLocator {
                 Some((iy, ix))
             }
             CellLocator::Curvilinear(c) => c.nearest(lon, lat),
+            CellLocator::Mesh(m) => m.find(lon, lat).map(|i| (0, i)),
         }
     }
 
     /// Up to `n * n` valid cell centres `(lon, lat)` spread evenly over the
     /// grid index space (lon in [-180, 180)), for fitting a camera.
     pub fn sample_lonlat(&self, n: usize) -> Vec<(f64, f64)> {
+        if let CellLocator::Mesh(m) = self {
+            return m.sample_lonlat(n);
+        }
         let (ny, nx) = self.shape();
         let (my, mx) = (n.min(ny), n.min(nx));
         let mut out = Vec::with_capacity(my * mx);
@@ -256,6 +263,8 @@ impl CellLocator {
         match self {
             CellLocator::Regular { lat, lon, .. } => (lat.len(), lon.len()),
             CellLocator::Curvilinear(c) => (c.ny, c.nx),
+            // Meshes are sampled by their index, never by row and column.
+            CellLocator::Mesh(_) => (0, 0),
         }
     }
 
@@ -263,6 +272,7 @@ impl CellLocator {
         match self {
             CellLocator::Regular { lat, lon, .. } => (lon[ix], lat[iy]),
             CellLocator::Curvilinear(c) => (c.lon[iy * c.nx + ix], c.lat[iy * c.nx + ix]),
+            CellLocator::Mesh(_) => (f64::NAN, f64::NAN),
         }
     }
 }

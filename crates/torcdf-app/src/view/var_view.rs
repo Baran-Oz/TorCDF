@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use eframe::egui;
-use torcdf_core::cf::{Geo, TimeUnits, detect_axes, detect_geo};
+use torcdf_core::cf::{Geo, MeshData, MeshRef, TimeUnits, detect_axes, detect_geo, detect_mesh};
 use torcdf_core::{
     CoreError, DType, NcFile, RequestHandle, Resolved, Slice, SliceRequest, SliceService, VarInfo,
     VectorPair, layer_path,
@@ -13,13 +13,14 @@ use torcdf_core::{
 
 use crate::app::Job;
 use crate::map::tiles::TileSpec;
+use crate::map::trimesh::MAX_VALUES;
 use crate::render::colormap::Colormap;
 use crate::render::image::ImageLayer;
 use crate::ui::{inspector, plot_area};
 use crate::view::arrow_state::ArrowState;
 use crate::view::click::{ClickTarget, PendingClick};
 use crate::view::defaults::{
-    AxisChoice, ViewKind, auto_range, build_request, choose_axes, choose_view, tile_request,
+    AxisChoice, ViewKind, auto_range, build_request, choose_axes, choose_view, flat_axes, flat_view, tile_request,
 };
 use crate::view::map_state::MapState;
 
@@ -97,6 +98,8 @@ pub struct Coords {
     /// Curvilinear 2-D latitude and longitude, row-major over (y, x),
     /// unpacked (missing values are NaN). Shared with the map's jobs.
     pub curv: Option<CurvLatLon>,
+    /// The mesh of a variable on one, or why it cannot be drawn.
+    pub mesh: Option<Result<Arc<MeshData>, String>>,
     /// Vector views: the pair's resolution (or why it failed), set by the
     /// coordinates job; moved to `VarView::resolved` on arrival.
     pub(super) vector: Option<Result<Arc<Resolved>, String>>,
@@ -149,6 +152,10 @@ pub struct VarView {
     default_kind: ViewKind,
     pub axes: Option<AxisChoice>,
     pub geo: Geo,
+    /// The unstructured mesh the variable lies on, while it is drawn on it.
+    pub mesh: Option<MeshRef>,
+    /// The view changed by itself and its data must be read again.
+    stale: bool,
     pub time_dim: Option<usize>,
     pub time_units: Option<TimeUnits>,
     pub slider_pos: Vec<usize>,
@@ -243,6 +250,12 @@ impl VarView {
         };
         let mut kind = kind;
         let mut notice = None;
+        let mut mesh = detect_mesh(ds, &var);
+        let mut axes = choose_axes(ds, &var);
+        if mesh.as_ref().is_some_and(|m| var.shape[m.dim] > MAX_VALUES) {
+            (kind, axes, mesh) = (flat_view(ds, &var), flat_axes(ds, &var), None);
+            notice = Some(mesh_notice(&format!("it has more than {} million points", MAX_VALUES / 1_000_000)));
+        }
         if kind == ViewKind::Map && matches!(geo, Geo::Curvilinear { .. }) && curv.is_none() {
             kind = ViewKind::Image;
             notice = Some(map_notice(&format!(
@@ -250,10 +263,15 @@ impl VarView {
                 CURV_MAX_CELLS / 1_000_000
             )));
         }
-        let map = (kind == ViewKind::Map).then(|| MapState::new(&geo));
+        let map = (kind == ViewKind::Map).then(|| match &mesh {
+            Some(m) => MapState::for_mesh(var.shape[m.dim]),
+            None => MapState::new(&geo),
+        });
+        let job_mesh = mesh.clone();
         let job_nc = nc.clone();
         let coords_job = Some(Job::spawn(ctx, move || {
             let mut coords = load_coords(&job_nc, &coord_paths, curv);
+            coords.mesh = job_mesh.map(|m| job_nc.read_mesh(&m).map(Arc::new));
             if let Some(p) = pair {
                 coords.vector = Some(job_nc.resolve_vector(&p).map_err(|e| e.to_string()));
             }
@@ -263,13 +281,15 @@ impl VarView {
             file_id,
             base: None,
             plot_defaults: Default::default(),
-            axes: choose_axes(ds, &var),
+            axes,
             slider_pos: vec![0; var.shape.len()],
             nc,
             var,
             kind,
             default_kind: kind,
             geo,
+            mesh,
+            stale: false,
             time_dim,
             time_units,
             coords: Coords::default(),
@@ -338,6 +358,8 @@ impl VarView {
             kind,
             default_kind: kind,
             geo,
+            mesh: None,
+            stale: false,
             time_dim,
             time_units,
             coords: Coords::default(),
@@ -371,12 +393,32 @@ impl VarView {
 
     /// The map cannot be drawn: show the image view instead, with a notice.
     pub fn fall_back_to_image(&mut self, why: &str) {
+        if self.mesh.take().is_some() {
+            // As if there were no mesh; the slice on show was read for it.
+            self.kind = flat_view(&self.nc.meta, &self.var);
+            self.default_kind = self.kind;
+            self.axes = flat_axes(&self.nc.meta, &self.var);
+            self.map = None;
+            self.notice = Some(mesh_notice(why));
+            self.hover = None;
+            self.pending_click.cancel();
+            self.shown = None;
+            self.stats_job = None;
+            self.image = ImageState::default();
+            self.stale = true;
+            return;
+        }
         self.kind = ViewKind::Image;
         self.default_kind = ViewKind::Image;
         self.map = None;
         self.notice = Some(map_notice(why));
         self.hover = None;
         self.image = ImageState { upload_needed: self.shown.is_some(), ..ImageState::default() };
+    }
+
+    /// Whether the view must be read again (once: the flag is cleared).
+    pub fn take_stale(&mut self) -> bool {
+        std::mem::take(&mut self.stale)
     }
 
     pub fn is_text(&self) -> bool {
@@ -391,6 +433,7 @@ impl VarView {
     /// View kinds that make sense for this variable.
     pub fn kinds(&self) -> Vec<ViewKind> {
         match self.default_kind {
+            ViewKind::Map if self.mesh.is_some() => vec![ViewKind::Map, ViewKind::Line, ViewKind::Table],
             ViewKind::Map => vec![ViewKind::Map, ViewKind::Image, ViewKind::Table],
             ViewKind::Image => vec![ViewKind::Image, ViewKind::Table],
             ViewKind::Line => vec![ViewKind::Line, ViewKind::Table],
@@ -410,6 +453,9 @@ impl VarView {
                 (true, _) => vec![n - 2, n - 1],
                 (false, _) => vec![n - 1],
             };
+        }
+        if let Some(m) = &self.mesh {
+            return vec![m.dim];
         }
         let line_dim = self.var.shape.iter().position(|&len| len > 1);
         match (self.kind, self.axes, line_dim) {
@@ -559,6 +605,7 @@ impl VarView {
             r.start[d] = 0;
         }
         match plotted[..] {
+            [d] if self.kind == ViewKind::Map => r.count[d] = v.shape[d],
             [d] if self.kind == ViewKind::Line && !self.is_text() => {
                 r.count[d] = v.shape[d];
                 r.stride[d] = v.shape[d].div_ceil(LINE_MAX_POINTS).max(1);
@@ -938,6 +985,11 @@ fn map_notice(why: &str) -> String {
     format!("Shown as an image: this variable cannot be drawn as a map because {why}.")
 }
 
+/// Why values on a mesh are not on the map (`why`: a clause about the variable).
+fn mesh_notice(why: &str) -> String {
+    format!("Not shown on the map: {why}.")
+}
+
 /// The 2-D latitude/longitude of a curvilinear variable and its (y, x) dims.
 struct CurvPaths {
     lat: String,
@@ -967,7 +1019,7 @@ fn load_coords(nc: &NcFile, paths: &[Option<String>], curv: Option<CurvPaths>) -
     };
     let dims = paths.iter().map(|p| p.as_deref().and_then(read)).collect();
     let curv = curv.and_then(|c| Some((read_2d(&c.lat, &c)?, read_2d(&c.lon, &c)?)));
-    Coords { dims, curv, vector: None }
+    Coords { dims, curv, mesh: None, vector: None }
 }
 
 #[cfg(test)]

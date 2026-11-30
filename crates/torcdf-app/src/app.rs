@@ -558,6 +558,9 @@ impl TorApp {
         if let Some(v) = &mut self.view {
             let error_before = v.error.is_some();
             let (arrived, coords) = v.poll(&self.ctx);
+            if v.take_stale() {
+                v.refresh(&self.ctx, &self.service);
+            }
             if arrived {
                 let shape = v.shown.as_ref().map(|s| s.slice.shape.clone()).unwrap_or_default();
                 self.log.log(format_args!(

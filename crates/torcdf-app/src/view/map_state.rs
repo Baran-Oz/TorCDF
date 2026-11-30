@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{Rect, pos2};
 use eframe::egui_wgpu::RenderState;
-use torcdf_core::cf::Geo;
+use torcdf_core::cf::{Geo, MeshData};
 use torcdf_core::{CoreError, RequestHandle, Slice};
 
 use crate::app::Job;
@@ -21,9 +21,10 @@ use crate::map::locate::CellLocator;
 use crate::map::mesh::{CurvMesh, MESH_MAX_SIDE, MeshVertex, build_mesh, project_mesh};
 use crate::map::projection::Projection;
 use crate::map::tiles::{TileSpec, plan_detail};
+use crate::map::trimesh::{MAX_TRIANGLES, TriIndex, draw_mesh, padded, texture_shape};
 use crate::render::image::UploadError;
 use crate::render::lines::{project_polylines, upload_lines};
-use crate::render::map_curv::{set_curvilinear_mesh, upload_curvilinear};
+use crate::render::map_curv::{set_curvilinear_mesh, update_values, upload_curvilinear};
 use crate::render::map_regular::{MapTile, upload_regular};
 use crate::view::defaults::AxisChoice;
 use crate::view::var_view::{Coords, Hover};
@@ -220,6 +221,11 @@ pub struct MapState {
     locator_job: Option<Job<Result<Located, String>>>,
     needs_fit: bool,
     curvilinear: bool,
+    /// Values on an unstructured mesh: how many. Drawn like a curvilinear
+    /// tile, all values at once (no detail tiles).
+    mesh_values: Option<usize>,
+    /// That mesh, once read.
+    tri: Option<Arc<MeshData>>,
     /// The overview tile on the GPU.
     pub overview: Option<Tile>,
     /// The slice last offered to the overview upload (so a failure is not
@@ -295,6 +301,8 @@ impl MapState {
             locator_job: None,
             needs_fit: true,
             curvilinear: matches!(geo, Geo::Curvilinear { .. }),
+            mesh_values: None,
+            tri: None,
             overview: None,
             tried: None,
             mesh: None,
@@ -329,6 +337,17 @@ impl MapState {
             last_rect: None,
             band: None,
         }
+    }
+
+    /// The map of `n` values on an unstructured mesh.
+    pub fn for_mesh(n: usize) -> MapState {
+        MapState { curvilinear: true, mesh_values: Some(n), ..MapState::new(&Geo::None) }
+    }
+
+    /// Meshes: the tile that holds every value.
+    pub fn mesh_tile(&self) -> Option<TileSpec> {
+        let count = texture_shape(self.mesh_values?);
+        Some(TileSpec { start: [0, 0], count, stride: [1, 1] })
     }
 
     fn note(&mut self, msg: impl FnOnce() -> String) {
@@ -547,6 +566,23 @@ impl MapState {
         coords: &Coords,
         shape: &[usize],
     ) -> Result<(), String> {
+        if self.mesh_values.is_some() {
+            let mesh = match &coords.mesh {
+                Some(Ok(m)) => m.clone(),
+                Some(Err(why)) => return Err(why.clone()),
+                None => return Err("its mesh could not be read".into()),
+            };
+            if mesh.tris.len() > MAX_TRIANGLES {
+                return Err(format!("its mesh has more than {} million triangles", MAX_TRIANGLES / 1_000_000));
+            }
+            self.tri = Some(mesh.clone());
+            self.locator_job = Some(Job::spawn(ctx, move || {
+                let index = TriIndex::new(mesh).ok_or("no part of its mesh has a place on the map")?;
+                let fit = index.sample_lonlat(FIT_SAMPLES);
+                Ok(Located { locator: CellLocator::Mesh(index), fit })
+            }));
+            return Ok(());
+        }
         let dim = |d: usize| coords.dims.get(d).and_then(Option::clone);
         let job = match geo {
             Geo::Regular { lat_dim, lon_dim, .. } => {
@@ -695,19 +731,29 @@ impl MapState {
             }
         }
 
-        // Curvilinear mesh of the overview tile: per tile and projection.
-        if let (true, Some(spec), Some((lat, lon))) = (self.curvilinear, spec, &coords.curv) {
+        // Curvilinear (or unstructured) mesh of the overview tile: per tile
+        // and projection.
+        type Make = Box<dyn FnOnce() -> CurvMesh + Send>;
+        let make: Option<(TileSpec, Make)> = match (spec, &self.tri, &coords.curv) {
+            (Some(spec), Some(tri), _) => {
+                let tri = tri.clone();
+                Some((spec, Box::new(move || draw_mesh(&tri))))
+            }
+            (Some(spec), None, Some((lat, lon))) if self.curvilinear => {
+                let (lat, lon) = (lat.clone(), lon.clone());
+                Some((spec, Box::new(move || build_mesh(&lat, &lon, full, &spec, MESH_MAX_SIDE))))
+            }
+            _ => None,
+        };
+        if let Some((spec, make)) = make {
             let want = (spec, proj);
             let have = self.mesh.as_ref().is_some_and(|m| (m.spec, m.proj) == want)
                 || self.mesh_failed == Some(want)
                 || self.mesh_job.as_ref().is_some_and(|(k, _)| *k == want);
             if !have {
                 let geo = self.mesh.as_ref().filter(|m| m.spec == spec).map(|m| m.geo.clone());
-                let (lat, lon) = (lat.clone(), lon.clone());
                 let job = Job::spawn(ctx, move || {
-                    let geo = geo.unwrap_or_else(|| {
-                        Arc::new(build_mesh(&lat, &lon, full, &spec, MESH_MAX_SIDE))
-                    });
+                    let geo = geo.unwrap_or_else(|| Arc::new(make()));
                     let (verts, indices) = project_mesh(proj, &geo);
                     MeshSet { spec, geo, proj, verts, indices }
                 });
@@ -727,7 +773,7 @@ impl MapState {
                 Err(()) => {
                     self.mesh_failed = Some(key);
                     self.tile_problem = Some(
-                        "Cannot draw this map: preparing its curvilinear grid failed unexpectedly."
+                        "Cannot draw this map: preparing its grid failed unexpectedly."
                             .into(),
                     );
                 }
@@ -770,7 +816,14 @@ impl MapState {
             None
         };
         let t = Instant::now();
-        let result = build_tile(rs, MAP_OVERVIEW_ID, slice, spec, axes, coords, mesh);
+        let result = match (&self.tri, mesh) {
+            (Some(_), Some(m)) => {
+                // A new time step of the mesh already on the GPU.
+                let same = self.overview.is_some() && self.mesh_on_gpu == Some(self.camera.proj);
+                upload_mesh_values(rs, slice, spec, m, same)
+            }
+            _ => build_tile(rs, MAP_OVERVIEW_ID, slice, spec, axes, coords, mesh),
+        };
         self.tried = Some(slice.clone());
         self.activity = "overview upload";
         let took = t.elapsed().as_secs_f64() * 1e3;
@@ -959,10 +1012,34 @@ impl MapState {
     /// there; `None` for a missing value.
     pub fn hover(&self, iy: usize, ix: usize) -> Option<Hover> {
         let t = self.overview.as_ref()?;
+        if self.mesh_values.is_some() {
+            let value = t.data.data.get(ix).copied().filter(|v| v.is_finite())?;
+            return Some(Hover { value, iy: 0, ix, arrow: None });
+        }
         let mut tiles = vec![(t.spec, &*t.data)];
         tiles.extend(self.detail.iter().map(|d| (d.tile.spec, &*d.tile.data)));
         hover_at(&tiles, iy, ix)
     }
+}
+
+/// Uploads the values of a mesh variable: all of it, or the values alone
+/// when its mesh is already there (`same`).
+fn upload_mesh_values(
+    rs: &RenderState,
+    slice: &Arc<Slice>,
+    spec: TileSpec,
+    m: &MeshSet,
+    same: bool,
+) -> Result<Tile, UploadFailure> {
+    let [ny, nx] = spec.shape();
+    let data = padded(&slice.data);
+    let updated = if same { update_values(rs, MAP_OVERVIEW_ID, &data, ny, nx) } else { None };
+    let gpu = match updated {
+        Some(t) => t,
+        None => upload_curvilinear(rs, MAP_OVERVIEW_ID, &data, ny, nx, &m.verts, &m.indices)
+            .map_err(|e| UploadFailure::Other(e.to_string()))?,
+    };
+    Ok(Tile { spec, data: slice.clone(), gpu })
 }
 
 /// Uploads one data tile as texture `id`. Curvilinear tiles need their
@@ -1197,6 +1274,94 @@ mod tests {
             map.basemap_ready() && map.grid_ready()
         });
         assert!(map.drawable_overview().is_some());
+    }
+
+    fn utm_mesh(dir: &Path) -> PathBuf {
+        fixtures::mesh::write_mesh(dir, fixtures::mesh::MeshKind::Utm)
+    }
+
+    /// A mesh variable with a time axis: one slider, the whole mesh in one
+    /// read, the node under the pointer, and time steps that keep the mesh.
+    #[test]
+    fn map_flow_mesh() {
+        let (mut v, ctx, service, _dir) = open_view(utm_mesh, "/waterlevel");
+        assert_eq!((v.kind, v.axes), (ViewKind::Map, None));
+        assert_eq!(v.slider_dims(), [0]);
+        assert_eq!(v.shown.as_ref().unwrap().req.count, [1, 5]);
+        let rs = headless::render_state();
+        let axes = AxisChoice { y: 0, x: 1 };
+        let spec = v.map.as_ref().unwrap().mesh_tile().unwrap();
+        assert_eq!(spec.count, [1, 5]);
+        let upload = |v: &mut VarView| {
+            let t = Instant::now();
+            let shown = v.shown.as_ref().unwrap();
+            let map = v.map.as_mut().unwrap();
+            loop {
+                map.prepare(&ctx, &rs, rect(), &v.coords, spec.count, Some(spec));
+                match map.upload_overview(&rs, &shown.slice, spec, axes, &v.coords) {
+                    Ok(true) => return,
+                    Ok(false) => {}
+                    Err(UploadFailure::Coords(e) | UploadFailure::Other(e)) => panic!("{e}"),
+                }
+                assert!(t.elapsed() < Duration::from_secs(30), "timed out waiting for the mesh");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        upload(&mut v);
+        let map = v.map.as_mut().unwrap();
+        map.fit_if_needed(rect());
+        assert!((map.camera.screen_to_lonlat(rect().center(), rect()).unwrap().0 - 3.0).abs() < 0.2);
+        assert!(map.drawable_overview().is_some());
+        // Node 4 is the eastern corner, at (4, 51.5).
+        let loc = map.locator.as_ref().unwrap();
+        let (iy, ix) = loc.nearest(3.95, 51.5).unwrap();
+        assert_eq!((iy, ix), (0, 4));
+        assert_eq!(loc.nearest(1.0, 51.5), None);
+        assert_eq!(map.value(iy, ix), Some((4.0, (0, 4))));
+
+        // The next time step.
+        v.slider_pos[0] = 2;
+        v.refresh(&ctx, &service);
+        wait("the next step", || {
+            v.poll(&ctx);
+            v.shows_position(&[2, 0])
+        });
+        upload(&mut v);
+        assert_eq!(v.map.as_ref().unwrap().value(0, 4), Some((24.0, (0, 4))));
+
+        // The click opens that node's time series.
+        let p = crate::view::popup::Popup::open(&v, 0, 4, Some((3.95, 51.5)), 1, &service).ok().unwrap();
+        assert_eq!((p.point[1], p.along), (4, 0));
+        // Line and table views run over the nodes.
+        v.kind = ViewKind::Line;
+        assert_eq!((v.plotted_dims(), v.slider_dims()), (vec![1], vec![0]));
+    }
+
+    /// Without a known projection the variable is shown as before, with the
+    /// reason, and read again for that view.
+    #[test]
+    fn mesh_that_cannot_be_placed_falls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fixtures::mesh::write_mesh(dir.path(), fixtures::mesh::MeshKind::MetresWithoutProjection);
+        let nc = Arc::new(NcFile::open(&path).unwrap());
+        let ctx = egui::Context::default();
+        let service = SliceService::new(64 << 20, 2, Arc::new(|| {}));
+        for (var, kind) in [("/waterlevel", ViewKind::Image), ("/mesh2d_node_z", ViewKind::Line)] {
+            let mut v = VarView::new(&ctx, 1, nc.clone(), nc.meta.var(var).unwrap().clone());
+            v.refresh(&ctx, &service);
+            wait("the fall-back", || {
+                v.poll(&ctx);
+                v.map.is_none()
+            });
+            assert_eq!(v.kind, kind);
+            assert!(v.notice.as_ref().unwrap().contains("does not say which projection"), "{:?}", v.notice);
+            assert!(v.take_stale() && !v.take_stale());
+            v.refresh(&ctx, &service);
+            wait("its slice", || {
+                v.poll(&ctx);
+                v.shown.is_some()
+            });
+        }
     }
 
     #[test]

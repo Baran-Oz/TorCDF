@@ -6,6 +6,7 @@ pub mod graticule;
 pub mod locate;
 pub mod mesh;
 pub mod tiles;
+pub mod trimesh;
 
 /// Longitudes beyond this are fill values, not coordinates.
 const MAX_ABS_LON: f64 = 720.0;

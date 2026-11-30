@@ -426,6 +426,10 @@ fn map_cursor(ui: &mut egui::Ui, view: Option<&VarView>) {
             ui.label("index");
             ui.label(format!("{} {}, {} {}", v.var.dims[a.y], h.iy, v.var.dims[a.x], h.ix));
             ui.end_row();
+        } else if let (Some(h), Some(m)) = (v.hover, &v.mesh) {
+            ui.label("index");
+            ui.label(format!("{} {}", v.var.dims[m.dim], h.ix));
+            ui.end_row();
         }
         let coord = |d: usize, i: usize| v.coords.dims.get(d)?.as_ref()?.get(i).copied();
         for d in v.slider_dims() {
