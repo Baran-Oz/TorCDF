@@ -2,6 +2,10 @@
 //! coarse projected mesh (see `map::mesh`) interpolates the tile texel across
 //! the screen. Panning and zooming rewrite a uniform only; a projection change
 //! calls [`set_curvilinear_mesh`].
+//!
+//! Unstructured meshes use the same tiles: there the texture holds one value
+//! per node (or face), read once per vertex and blended across triangles
+//! ([`paint_mesh`]).
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
@@ -81,11 +85,38 @@ pub fn set_curvilinear_mesh(
     }
 }
 
+/// Replaces the values of tile `id`, keeping its mesh. `None` when there is
+/// no such tile of this shape (nothing is touched).
+pub fn update_values(
+    render_state: &egui_wgpu::RenderState,
+    id: u64,
+    data: &[f32],
+    ny: usize,
+    nx: usize,
+) -> Option<MapTile> {
+    let mut renderer = render_state.renderer.write();
+    let tile = renderer.callback_resources.get_mut::<CurvResources>()?.tiles.get_mut(&id)?;
+    if (tile.ny, tile.nx) != (ny, nx) || data.len() != ny * nx {
+        return None;
+    }
+    gpu_common::write_data(&render_state.queue, &tile.data, data, ny, nx);
+    Some(MapTile { id, ny, nx })
+}
+
 /// Draws `tile` into `rect` (points) of `ui`.
 /// Paint each tile id at most once per frame: its uniforms are per tile.
 pub fn paint_curvilinear(ui: &mut egui::Ui, rect: egui::Rect, tile: &MapTile, p: &MapParams) {
-    let callback = CurvCallback { id: tile.id, params: *p };
-    ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, callback));
+    let callback = CurvCallback { id: tile.id, params: *p, blend: false };
+    // Clipped to `rect`: the viewport is the whole framebuffer.
+    ui.painter_at(rect).add(egui_wgpu::Callback::new_paint_callback(rect, callback));
+}
+
+/// Draws an unstructured mesh `tile`: the values of each triangle's corners
+/// blend across it, and a triangle with a missing one is not drawn.
+pub fn paint_mesh(ui: &mut egui::Ui, rect: egui::Rect, tile: &MapTile, p: &MapParams) {
+    let callback = CurvCallback { id: tile.id, params: *p, blend: true };
+    // Clipped to `rect`: the viewport is the whole framebuffer.
+    ui.painter_at(rect).add(egui_wgpu::Callback::new_paint_callback(rect, callback));
 }
 
 /// The `Params` uniform of `map_curv.wgsl`: `Camera` (32 bytes) at 0, `f32`
@@ -109,6 +140,7 @@ const _: () = assert!(UNIFORM_BYTES == 64);
 /// Everything this module keeps in `CallbackResources`.
 struct CurvResources {
     pipeline: wgpu::RenderPipeline,
+    mesh_pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     tiles: HashMap<u64, TileGpu>,
 }
@@ -128,7 +160,7 @@ impl CurvResources {
         });
         let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: false },
                 view_dimension: wgpu::TextureViewDimension::D2,
@@ -159,17 +191,13 @@ impl CurvResources {
             immediate_size: 0,
         });
         // Mirror egui: gamma-space colour for Unorm targets, linear for sRGB.
-        let fragment_entry = if target_format.is_srgb() {
-            "fs_main_linear_framebuffer"
-        } else {
-            "fs_main_gamma_framebuffer"
-        };
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let srgb = target_format.is_srgb();
+        let pipeline = |vertex_entry, fragment_entry| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("torcdf map curvilinear"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some("vs_main"),
+                entry_point: Some(vertex_entry),
                 compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<MeshVertex>() as u64,
@@ -194,7 +222,18 @@ impl CurvResources {
             multiview_mask: None,
             cache: None,
         });
-        Self { pipeline, bind_group_layout, tiles: HashMap::new() }
+        Self {
+            pipeline: pipeline(
+                "vs_main",
+                if srgb { "fs_main_linear_framebuffer" } else { "fs_main_gamma_framebuffer" },
+            ),
+            mesh_pipeline: pipeline(
+                "vs_mesh",
+                if srgb { "fs_mesh_linear_framebuffer" } else { "fs_mesh_gamma_framebuffer" },
+            ),
+            bind_group_layout,
+            tiles: HashMap::new(),
+        }
     }
 }
 
@@ -284,6 +323,8 @@ impl TileGpu {
 struct CurvCallback {
     id: u64,
     params: MapParams,
+    /// Values belong to the vertices and blend across triangles.
+    blend: bool,
 }
 
 impl egui_wgpu::CallbackTrait for CurvCallback {
@@ -332,7 +373,7 @@ impl egui_wgpu::CallbackTrait for CurvCallback {
         // screen); egui's scissor still clips to the rect. See lines.rs.
         let [w, h] = info.screen_size_px;
         render_pass.set_viewport(0.0, 0.0, w as f32, h as f32, 0.0, 1.0);
-        render_pass.set_pipeline(&res.pipeline);
+        render_pass.set_pipeline(if self.blend { &res.mesh_pipeline } else { &res.pipeline });
         render_pass.set_bind_group(0, &tile.bind_group, &[]);
         render_pass.set_vertex_buffer(0, tile.vertices.slice(..));
         render_pass.set_index_buffer(tile.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -353,6 +394,69 @@ mod tests {
 
     const W: u32 = 64;
     const H: u32 = 32;
+
+    /// Two triangles of a square: values blend between nodes, and a missing
+    /// node leaves out its triangle only.
+    #[test]
+    fn mesh_renders_headless() {
+        use torcdf_core::cf::{MeshData, MeshLocation};
+        let rs = headless::render_state();
+        let mut mesh = MeshData {
+            lon: vec![-10.0, 10.0, 10.0, -10.0],
+            lat: vec![-10.0, -10.0, 10.0, 10.0],
+            tris: vec![[0, 1, 2], [0, 2, 3]],
+            tri_face: vec![0, 1],
+            location: MeshLocation::Node,
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(W as f32, H as f32));
+        let mut cam = MapCamera::new(Projection::Equirectangular);
+        cam.fit(&[(-10.0, -10.0), (10.0, 10.0)], rect);
+        let at = |px: &[[u8; 4]], lon: f64, lat: f64| {
+            let w = cam.proj.forward(lon, lat).unwrap();
+            let p = cam.world_to_screen(w, rect);
+            px[p.y as usize * W as usize + p.x as usize]
+        };
+        let draw = |mesh: &MeshData, data: &[f32]| {
+            let m = crate::map::trimesh::draw_mesh(mesh);
+            let (verts, idx) = project_mesh(cam.proj, &m);
+            let [ny, nx] = crate::map::trimesh::texture_shape(data.len());
+            let t = upload_curvilinear(&rs, 7, data, ny, nx, &verts, &idx).expect("upload");
+            headless::render(&rs, W, H, |ui, rect| {
+                let p = MapParams {
+                    range: (0.0, 100.0),
+                    colormap: Colormap::Viridis,
+                    log: false,
+                    camera: camera_uniform(&cam, rect, 1.0),
+                };
+                paint_mesh(ui, rect, &t, &p);
+            })
+        };
+        let lut = Colormap::Viridis.lut();
+        let near = |got: [u8; 4], v: f32| {
+            // The pixel centre is up to a pixel off the point: allow 6 %.
+            ((v - 6.0).max(0.0) as i32..=(v + 6.0).min(99.0) as i32).any(|v| {
+                let want = lut[(v as f32 / 100.0 * 256.0) as usize];
+                (0..4).all(|k| (got[k] as i32 - want[k] as i32).abs() <= 6)
+            })
+        };
+        // Values rise from west (0) to east (100).
+        let px = draw(&mesh, &[0.0, 100.0, 100.0, 0.0]);
+        assert!(near(at(&px, 0.0, 0.0), 50.0), "{:?}", at(&px, 0.0, 0.0));
+        assert!(near(at(&px, 5.0, -2.0), 75.0), "{:?}", at(&px, 5.0, -2.0));
+        assert_eq!(at(&px, 20.0, 0.0)[3], 0, "outside the mesh");
+        let px = draw(&mesh, &[0.0, f32::NAN, 100.0, 0.0]);
+        assert_eq!(at(&px, 5.0, -5.0)[3], 0, "a corner is missing");
+        assert_eq!(at(&px, -5.0, 5.0)[3], 255, "the other triangle is whole");
+        // Values on faces: one colour each.
+        mesh.location = MeshLocation::Face;
+        let px = draw(&mesh, &[25.0, 75.0]);
+        assert!(near(at(&px, 5.0, -5.0), 25.0) && near(at(&px, 8.0, -2.0), 25.0));
+        assert!(near(at(&px, -5.0, 5.0), 75.0));
+        // New values for the same mesh; another shape is refused.
+        let t = update_values(&rs, 7, &[75.0, 25.0], 1, 2).expect("same shape");
+        assert!(update_values(&rs, 7, &[1.0], 1, 1).is_none());
+        assert_eq!((t.ny, t.nx), (1, 2));
+    }
 
     #[test]
     fn curvilinear_renders_headless() {

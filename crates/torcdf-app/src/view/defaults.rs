@@ -1,7 +1,7 @@
 //! Default view, axes, request and value range for a variable (spec 6.3).
 
 use crate::map::tiles::TileSpec;
-use torcdf_core::cf::{Geo, detect_geo};
+use torcdf_core::cf::{Geo, detect_geo, detect_mesh};
 use torcdf_core::{Dataset, Slice, SliceRequest, VarInfo};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,8 +22,14 @@ pub struct AxisChoice {
 pub const OVERVIEW_TARGET: usize = 2048;
 
 /// Table for text and single values, Line for one long dimension, Map for
-/// geographic fields of two or more long dimensions, Image otherwise.
+/// geographic fields of two or more long dimensions and for values on an
+/// unstructured mesh, Image otherwise.
 pub fn choose_view(ds: &Dataset, v: &VarInfo) -> ViewKind {
+    if detect_mesh(ds, v).is_some() { ViewKind::Map } else { flat_view(ds, v) }
+}
+
+/// [`choose_view`] without regard to any mesh.
+pub fn flat_view(ds: &Dataset, v: &VarInfo) -> ViewKind {
     if !v.dtype.is_numeric() {
         return ViewKind::Table;
     }
@@ -36,8 +42,14 @@ pub fn choose_view(ds: &Dataset, v: &VarInfo) -> ViewKind {
 }
 
 /// Lat/lon dimensions when the variable is geographic (y = lat), otherwise
-/// the last two dimensions of length > 1.
+/// the last two dimensions of length > 1. None for values on a mesh, which
+/// lie along one dimension.
 pub fn choose_axes(ds: &Dataset, v: &VarInfo) -> Option<AxisChoice> {
+    if detect_mesh(ds, v).is_some() { None } else { flat_axes(ds, v) }
+}
+
+/// [`choose_axes`] without regard to any mesh.
+pub fn flat_axes(ds: &Dataset, v: &VarInfo) -> Option<AxisChoice> {
     match detect_geo(ds, v) {
         Geo::Regular { lat_dim, lon_dim, .. } => {
             return Some(AxisChoice { y: lat_dim, x: lon_dim });

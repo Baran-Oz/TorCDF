@@ -111,6 +111,11 @@ impl NcFile {
         let (info, shape, total) = self.check_request(r)?;
         let n = shape.len();
         let unpack = Unpack::for_var(info);
+        if let Backend::Grib(g) = &self.backend {
+            let data = g.read(r, &shape).map_err(|msg| CoreError::Read { var: r.var.clone(), msg })?;
+            let valid_count = data.iter().filter(|v| !v.is_nan()).count();
+            return Ok(Slice { shape, data, valid_count, vector: None });
+        }
         let mut data = vec![f32::NAN; total];
         if n == 0 {
             let raw = self.read_raw(&r.var, &[], &[])?;
@@ -424,6 +429,16 @@ impl NcFile {
         buf: &mut [f64],
     ) -> Result<(), CoreError> {
         let err = |msg: String| CoreError::Read { var: path.into(), msg };
+        if let Backend::Grib(g) = &self.backend {
+            let req = SliceRequest {
+                var: path.into(),
+                start: start.to_vec(),
+                count: count.to_vec(),
+                stride: vec![1; start.len()],
+            };
+            buf.copy_from_slice(&g.read_f64(&req, count).map_err(err)?);
+            return Ok(());
+        }
         if let Backend::Hdf5(h5) = &self.backend {
             return h5_read(h5, path, start, count, &vec![1; start.len()], buf).map_err(err);
         }

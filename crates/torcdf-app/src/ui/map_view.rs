@@ -18,13 +18,13 @@ use crate::map::tiles::{TileSpec, visible_windows};
 use crate::render::arrows::{ARROW_MAP_ID, ArrowParams, map_affine, paint_arrows};
 use crate::render::gpu_common::camera_uniform;
 use crate::render::lines::{LineParams, paint_lines};
-use crate::render::map_curv::paint_curvilinear;
+use crate::render::map_curv::{paint_curvilinear, paint_mesh};
 use crate::render::map_regular::{MapParams, paint_regular};
 use crate::view::arrow_state::{ArrowKey, IndexWindow, map_lonlat};
 use crate::view::defaults::AxisChoice;
 use crate::ui::popup::draw_markers;
 use crate::view::popup::{Popup, PopupSet};
-use crate::view::map_state::{BORDERS_ID, COAST_ID, GRID_ID, UploadFailure};
+use crate::view::map_state::{BORDERS_ID, COAST_ID, EDGES_ID, GRID_ID, UploadFailure};
 use crate::view::var_view::{Display, VarView};
 pub use crate::view::selection::lonlat_bounds;
 
@@ -71,7 +71,11 @@ pub fn show(
         return false;
     };
     let loading = v.loading();
-    let (Some(axes), Some(map)) = (v.axes, v.map.as_mut()) else { return false };
+    // Values on an unstructured mesh have no y and x axes of their own: they
+    // are drawn as one tile that holds them all.
+    let mesh = v.map.as_ref().and_then(|m| m.mesh_tile());
+    let axes = v.axes.or(mesh.map(|_| AxisChoice { y: 0, x: 1 }));
+    let (Some(axes), Some(map)) = (axes, v.map.as_mut()) else { return false };
     v.hover = None;
     map.activity = "";
     map.last_rect = Some(rect);
@@ -132,8 +136,8 @@ pub fn show(
     }
 
     // Finished jobs, new jobs, uploads.
-    let full = [v.var.shape[axes.y], v.var.shape[axes.x]];
-    let spec = v.shown.as_ref().map(|s| spec_of(&s.req, axes));
+    let full = mesh.map_or_else(|| [v.var.shape[axes.y], v.var.shape[axes.x]], |t| t.count);
+    let spec = v.shown.as_ref().map(|s| mesh.unwrap_or_else(|| spec_of(&s.req, axes)));
     map.prepare(ui.ctx(), rs, rect, &v.coords, full, spec);
     let mut uploaded = false;
     let mut failure = None;
@@ -147,7 +151,7 @@ pub fn show(
     // Detail tiles: planned once the camera has rested, then read and
     // uploaded as a set. Moving the camera never reads anything. The rest is
     // only consumed once there is an overview to plan against.
-    if let Some(spec) = spec
+    if let Some(spec) = spec.filter(|_| mesh.is_none())
         && map.detail_due(ui.ctx(), rect)
     {
         map.plan_detail_for(full, rect, ui.ctx().pixels_per_point(), &spec);
@@ -202,7 +206,9 @@ pub fn show(
     let range = v.shown.as_ref().and_then(|s| draw_range(display, &s.stats));
     if let (Some(t), Some(range)) = (map.drawable_overview(), range) {
         let p = MapParams { range, colormap: display.colormap, log: display.log, camera };
-        if map.is_curvilinear() {
+        if mesh.is_some() {
+            paint_mesh(ui, rect, &t.gpu, &p);
+        } else if map.is_curvilinear() {
             paint_curvilinear(ui, rect, &t.gpu, &p);
         } else {
             paint_regular(ui, rect, &t.gpu, &p);
@@ -228,6 +234,9 @@ pub fn show(
     }
     let overlay = crate::ui::theme::overlay_colours(ui.visuals().dark_mode);
     let line = |colour| LineParams { camera, colour, wrap };
+    if let Some(strength) = map.mesh_lines_strength() {
+        paint_lines(ui, rect, EDGES_ID, &line(overlay.mesh.gamma_multiply(strength)));
+    }
     if map.grid && map.grid_ready() {
         paint_lines(ui, rect, GRID_ID, &line(overlay.grid));
     }
@@ -255,7 +264,7 @@ pub fn show(
         Some(map.camera.world_to_screen(w, rect)).filter(|s| rect.contains(*s))
     };
     // Field by field: `map` is still borrowed (a layered view marks its own variable).
-    draw_markers(ui.painter(), popups, v.file_id, v.base.as_deref().unwrap_or(&v.var.path), &marker);
+    draw_markers(&ui.painter_at(rect), popups, v.file_id, v.base.as_deref().unwrap_or(&v.var.path), &marker);
     let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
     ui.painter().rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
     if v.shown.is_some() && range.is_none() {

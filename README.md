@@ -1,6 +1,6 @@
 # TorCDF
 
-A fast viewer for netCDF and HDF5 files on Windows. Open a file of any size, see what is in it, and turn a
+A fast viewer for netCDF, HDF5 and GRIB files on Windows. Open a file of any size, see what is in it, and turn a
 variable into an interactive map or plot in one or two clicks. Nothing to install besides the app: no Java, no
 Python, no runtime. The netCDF-C and HDF5 libraries are built into the single `torcdf.exe`.
 
@@ -17,7 +17,11 @@ Python, no runtime. The netCDF-C and HDF5 libraries are built into the single `t
   coordinates and compression (Ctrl+Shift+E).
 - **Statistics:** count, minimum and maximum (with where and when), mean, standard deviation, percentiles and a
   histogram over any selection (Ctrl+I).
-- **Formats:** netCDF-3, netCDF-4 and plain HDF5.
+- **Formats:** netCDF-3, netCDF-4, plain HDF5, GRIB2 and GRIB1. GRIB fields are arranged as variables over time, level
+  and ensemble member; regular, Gaussian, rotated, Lambert, polar stereographic, Mercator and Albers grids and all common
+  packings (simple, complex, JPEG 2000, PNG, CCSDS) are read.
+- **Meshes:** unstructured (UGRID) triangle and polygon meshes are drawn on the map, including projected coordinates
+  (UTM and other common projections). Turn on **Mesh lines** to see the triangles themselves.
 - **Export:** PNG images of the plot.
 - **Looks:** light and dark.
 

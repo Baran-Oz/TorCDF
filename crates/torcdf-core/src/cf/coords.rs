@@ -20,12 +20,12 @@ pub struct Axes {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Lat,
     Lon,
 }
 
-fn attr_str<'a>(v: &'a VarInfo, name: &str) -> Option<&'a str> {
+pub(super) fn attr_str<'a>(v: &'a VarInfo, name: &str) -> Option<&'a str> {
     v.attrs
         .iter()
         .find(|a| a.name == name)
@@ -34,7 +34,7 @@ fn attr_str<'a>(v: &'a VarInfo, name: &str) -> Option<&'a str> {
 }
 
 /// Looks a variable up by name: next to `from`, then in the root group, then anywhere.
-fn find_named<'a>(ds: &'a Dataset, from: &VarInfo, name: &str) -> Option<&'a VarInfo> {
+pub(super) fn find_named<'a>(ds: &'a Dataset, from: &VarInfo, name: &str) -> Option<&'a VarInfo> {
     ds.group_of(&from.path)
         .vars
         .iter()
@@ -64,7 +64,7 @@ fn candidates<'a>(ds: &'a Dataset, v: &VarInfo) -> Vec<&'a VarInfo> {
     out
 }
 
-fn classify(c: &VarInfo) -> Option<Kind> {
+pub(super) fn classify(c: &VarInfo) -> Option<Kind> {
     if let Some(sn) = attr_str(c, "standard_name") {
         match sn.to_ascii_lowercase().as_str() {
             "latitude" => return Some(Kind::Lat),

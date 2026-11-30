@@ -87,9 +87,9 @@ fn contents(
             actions.push(Action::SavePopupCsv(p.id));
         }
         let nc = ui
-            .add_enabled(p.is_netcdf() && !p.saving(), egui::Button::new("Save netCDF…"))
+            .add_enabled(p.can_extract() && !p.saving(), egui::Button::new("Save netCDF…"))
             .on_hover_text("This point's whole series, with its coordinates and attributes")
-            .on_disabled_hover_text(if p.is_netcdf() { "Saving…" } else { "Extract works on netCDF files" });
+            .on_disabled_hover_text(if p.can_extract() { "Saving…" } else { torcdf_core::extract::NOT_HDF5 });
         if nc.clicked() {
             actions.push(Action::SavePopupNetcdf(p.id));
         }

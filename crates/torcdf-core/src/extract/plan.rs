@@ -1,6 +1,7 @@
 //! Which variables and dimensions an extract writes (metadata only).
 
 use super::{DimKey, Plan, PlanVar, Selection};
+use crate::cf::detect_mesh;
 use crate::{DType, Group, NcFile, VarInfo};
 
 /// The group at `path` within `root`.
@@ -38,8 +39,8 @@ fn all_dims(g: &Group, out: &mut Vec<DimKey>) {
 }
 
 impl NcFile {
-    /// Whether the file is read through netCDF-C (Extract needs it).
-    pub fn is_netcdf(&self) -> bool {
+    /// Whether Extract can save from this file: netCDF and GRIB, not plain HDF5.
+    pub fn can_extract(&self) -> bool {
         !self.backend_is_hdf5()
     }
 
@@ -81,8 +82,8 @@ impl NcFile {
     /// The variables, dimensions and size `sel` saves.
     pub fn plan_extract(&self, sel: &Selection) -> Result<Plan, String> {
         const NONE: &str = "the selection holds no cells";
-        if !self.is_netcdf() {
-            return Err("Extract works on netCDF files".into());
+        if !self.can_extract() {
+            return Err(crate::extract::NOT_HDF5.into());
         }
         if sel.vars.is_empty() {
             return Err("no variable is ticked".into());
@@ -149,6 +150,22 @@ impl NcFile {
                     }
                 }
             }
+            // A variable on an unstructured mesh brings the mesh, unless its
+            // nodes or faces are cropped (the node numbers would be wrong).
+            if let Some(m) = detect_mesh(&self.meta, &info) {
+                let parts = [&m.topology, &m.node_x, &m.node_y, &m.faces].map(|p| self.meta.var(p));
+                let whole = parts.iter().flatten().all(|v| {
+                    v.dims.iter().zip(&v.shape).all(|(d, &len)| {
+                        let range = self.dim_key(&v.path, d).and_then(|k| sel.ranges.get(&k).copied());
+                        range.is_none_or(|r| r == (0, len))
+                    })
+                });
+                for v in parts.into_iter().flatten().filter(|_| whole) {
+                    if !queue.contains(&v.path) {
+                        queue.push(v.path.clone());
+                    }
+                }
+            }
             bytes += count.iter().map(|&n| n as u64).product::<u64>() * elem;
             vars.push(PlanVar { path, derived, dims, start, count });
         }
@@ -179,10 +196,45 @@ mod tests {
     }
 
     #[test]
+    fn mesh_comes_along_unless_cropped() {
+        use crate::fixtures::mesh::{MeshKind, write_mesh};
+        let dir = tempfile::tempdir().unwrap();
+        let nc = NcFile::open(&write_mesh(dir.path(), MeshKind::Utm)).unwrap();
+        let mut sel = Selection { vars: vec!["/waterlevel".into()], ..Default::default() };
+        sel.ranges.insert(key("/", "time"), (1, 1));
+        let paths = |sel: &Selection| -> Vec<String> {
+            let mut v: Vec<_> = nc.plan_extract(sel).unwrap().vars.into_iter().map(|v| v.path).collect();
+            v.sort();
+            v
+        };
+        let mesh = ["/mesh2d", "/mesh2d_face_nodes", "/mesh2d_node_x", "/mesh2d_node_y"];
+        let got = paths(&sel);
+        assert!(mesh.iter().all(|m| got.iter().any(|p| p == m)), "{got:?}");
+        sel.ranges.insert(key("/", "node"), (1, 3));
+        assert_eq!(paths(&sel), ["/crs", "/time", "/waterlevel"]);
+    }
+
+    /// An extract of one time step opens as the same mesh.
+    #[test]
+    fn extracted_mesh_still_draws() {
+        use crate::fixtures::mesh::{MeshKind, write_mesh};
+        let dir = tempfile::tempdir().unwrap();
+        let nc = NcFile::open(&write_mesh(dir.path(), MeshKind::Utm)).unwrap();
+        let mut sel = Selection { vars: vec!["/waterlevel".into()], ..Default::default() };
+        sel.ranges.insert(key("/", "time"), (1, 1));
+        let out = dir.path().join("out.nc");
+        let plan = nc.plan_extract(&sel).unwrap();
+        super::super::write_extract(&nc, &plan, &out, "test", &|_| true).unwrap();
+        let cut = NcFile::open(&out).unwrap();
+        let of = |f: &NcFile| f.read_mesh(&detect_mesh(&f.meta, f.meta.var("/waterlevel").unwrap()).unwrap()).unwrap();
+        assert_eq!(of(&cut), of(&nc));
+    }
+
+    #[test]
     fn plan_includes_coordinates() {
         let dir = tempfile::tempdir().unwrap();
         let nc = NcFile::open(&fixtures::write_nc4(dir.path())).unwrap();
-        assert!(nc.is_netcdf());
+        assert!(nc.can_extract());
         assert_eq!(nc.dim_key("/ocean/uo", "lat"), Some(key("/ocean", "lat")));
         let mut sel = Selection { vars: vec!["/ocean/uo".into()], ..Default::default() };
         sel.ranges.insert(key("/ocean", "time"), (3, 5));
@@ -216,9 +268,9 @@ mod tests {
         assert_eq!(nc.plan_extract(&sel).unwrap_err(), "the selection holds no cells");
 
         let h5 = NcFile::open(&fixtures::hdf5::write_hidden_h5(dir.path())).unwrap();
-        assert!(!h5.is_netcdf());
+        assert!(!h5.can_extract());
         let var = h5.meta.all_vars()[0].path.clone();
         let err = h5.plan_extract(&Selection { vars: vec![var], ..Default::default() }).unwrap_err();
-        assert_eq!(err, "Extract works on netCDF files");
+        assert_eq!(err, crate::extract::NOT_HDF5);
     }
 }

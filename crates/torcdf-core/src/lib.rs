@@ -6,6 +6,7 @@ pub mod cf;
 pub mod extract;
 pub mod stats;
 mod fast;
+mod grib;
 mod h5meta;
 mod model;
 mod open;

@@ -137,6 +137,8 @@ pub struct OverlayColours {
     pub coast: Color32,
     pub borders: Color32,
     pub grid: Color32,
+    /// The outlines of an unstructured mesh's faces.
+    pub mesh: Color32,
 }
 
 pub fn overlay_colours(dark: bool) -> OverlayColours {
@@ -145,12 +147,14 @@ pub fn overlay_colours(dark: bool) -> OverlayColours {
             coast: Color32::from_gray(235),
             borders: Color32::from_gray(160),
             grid: Color32::from_white_alpha(60),
+            mesh: Color32::from_white_alpha(120),
         }
     } else {
         OverlayColours {
             coast: LIGHT.text,
             borders: Color32::from_gray(110),
             grid: Color32::from_rgba_unmultiplied(0x1b, 0x25, 0x33, 70),
+            mesh: Color32::from_black_alpha(150),
         }
     }
 }

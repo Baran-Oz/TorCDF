@@ -393,6 +393,10 @@ fn map_settings(ui: &mut egui::Ui, v: &mut VarView) {
     ui.checkbox(&mut map.coast, "Coastlines");
     ui.checkbox(&mut map.borders, "Borders");
     ui.checkbox(&mut map.grid, "Grid lines");
+    if map.mesh_tile().is_some() {
+        ui.checkbox(&mut map.mesh_lines, "Mesh lines")
+            .on_hover_text("Outline the triangles (or polygons) the data lies on; zoom in to see them clearly");
+    }
 }
 
 /// Value, lon/lat and slider positions under the pointer on the map; "—"
@@ -425,6 +429,10 @@ fn map_cursor(ui: &mut egui::Ui, view: Option<&VarView>) {
         if let (Some(h), Some(a)) = (v.hover, v.axes) {
             ui.label("index");
             ui.label(format!("{} {}, {} {}", v.var.dims[a.y], h.iy, v.var.dims[a.x], h.ix));
+            ui.end_row();
+        } else if let (Some(h), Some(m)) = (v.hover, &v.mesh) {
+            ui.label("index");
+            ui.label(format!("{} {}", v.var.dims[m.dim], h.ix));
             ui.end_row();
         }
         let coord = |d: usize, i: usize| v.coords.dims.get(d)?.as_ref()?.get(i).copied();

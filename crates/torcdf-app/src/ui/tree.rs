@@ -197,7 +197,7 @@ pub fn var_order(files: &[OpenFile]) -> Vec<Selection> {
 
 /// "Extract…" for the variable at `path` (netCDF files only).
 fn extract_item(ui: &mut egui::Ui, file: &OpenFile, path: &str, actions: &mut Vec<Action>) {
-    let ok = file.nc.is_netcdf();
+    let ok = file.nc.can_extract();
     let r = ui.add_enabled(ok, egui::Button::new("Extract…")).on_disabled_hover_text("Extract works on netCDF files");
     if r.clicked() {
         actions.push(Action::OpenExtract { file: file.id, var: Some(path.to_string()) });

@@ -7,6 +7,9 @@ pub(crate) mod write;
 
 pub use write::{ExtractJob, history_line, write_extract};
 
+/// Why a plain HDF5 file cannot be extracted from.
+pub const NOT_HDF5: &str = "Extract works on netCDF and GRIB files";
+
 use crate::calc::Derived;
 use std::collections::BTreeMap;
 use std::sync::Arc;

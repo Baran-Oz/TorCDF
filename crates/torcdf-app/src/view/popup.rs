@@ -161,6 +161,12 @@ impl Popup {
             }
             point[py] = iy;
             point[px] = ix;
+        } else if let Some(m) = &view.mesh {
+            // A mesh view's point is a node or a face.
+            if ix >= shape[m.dim] {
+                return Err("That point is outside the grid.".into());
+            }
+            point[m.dim] = ix;
         }
         let vertical = detect_axes(&view.nc.meta, var).vertical;
         let mut infos = Vec::new();
@@ -444,8 +450,8 @@ impl Popup {
     }
 
     /// Whether its file can be extracted from (netCDF, not plain HDF5).
-    pub fn is_netcdf(&self) -> bool {
-        self.nc.is_netcdf()
+    pub fn can_extract(&self) -> bool {
+        self.nc.can_extract()
     }
 }
 
