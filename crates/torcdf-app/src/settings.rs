@@ -112,6 +112,12 @@ pub struct Settings {
     /// Formulas of calculated variables made, newest first (typing help).
     #[serde(deserialize_with = "lenient")]
     pub recent_formulas: Vec<RecentFormula>,
+    /// Look for a newer release at start-up, once a day at most.
+    #[serde(deserialize_with = "lenient_true")]
+    pub check_updates: bool,
+    /// When a check last got an answer, in seconds since 1970.
+    #[serde(deserialize_with = "lenient")]
+    pub last_update_check: Option<u64>,
 }
 
 /// A formula used before: its name, text and units.
@@ -127,6 +133,11 @@ pub struct RecentFormula {
 const RECENT_FORMULAS_MAX: usize = 20;
 
 const DEFAULT_RECENT_MAX: usize = 10;
+
+fn lenient_true<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(bool::deserialize(v).unwrap_or(true))
+}
 
 fn lenient_recent_max<'de, D: Deserializer<'de>>(d: D) -> Result<usize, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
@@ -146,6 +157,8 @@ impl Default for Settings {
             last_open: Vec::new(),
             window: None,
             recent_formulas: Vec::new(),
+            check_updates: true,
+            last_update_check: None,
         }
     }
 }
@@ -213,6 +226,7 @@ impl Settings {
         self.plot = d.plot;
         self.recent_max = d.recent_max;
         self.reopen_last = d.reopen_last;
+        self.check_updates = d.check_updates;
     }
 
     /// `p` becomes the newest recent file (an earlier entry for the same
@@ -290,6 +304,24 @@ mod tests {
         assert_eq!(s.recent_max, 10);
         assert_eq!(s.plot.colormap, Colormap::Viridis);
         assert!(!s.reopen_last);
+        assert!(s.check_updates);
+    }
+
+    #[test]
+    fn update_check_on_unless_turned_off() {
+        let d = tempfile::tempdir().unwrap();
+        let p = file_in(d.path());
+        // Files from before the update check have it on.
+        std::fs::write(&p, r#"{"version":1,"look":"Dark"}"#).unwrap();
+        let s = Settings::load_from(&p).0;
+        assert!(s.check_updates);
+        assert_eq!(s.last_update_check, None);
+        std::fs::write(&p, r#"{"check_updates":"maybe","last_update_check":"soon"}"#).unwrap();
+        assert!(Settings::load_from(&p).0.check_updates);
+        std::fs::write(&p, r#"{"check_updates":false,"last_update_check":1700000000}"#).unwrap();
+        let s = Settings::load_from(&p).0;
+        assert!(!s.check_updates);
+        assert_eq!(s.last_update_check, Some(1_700_000_000));
     }
 
     fn non_default() -> Settings {
@@ -310,6 +342,8 @@ mod tests {
             last_open: vec![PathBuf::from(r"C:\b.nc")],
             window: Some(WindowGeom { pos: Some([10.0, 20.0]), size: [800.0, 600.0], maximized: true }),
             recent_formulas: vec![RecentFormula { name: "s".into(), formula: "u*2".into(), units: "m".into() }],
+            check_updates: false,
+            last_update_check: Some(1_700_000_000),
         }
     }
 
@@ -428,6 +462,8 @@ mod tests {
         assert_eq!(s.plot, d.plot);
         assert_eq!(s.recent_max, d.recent_max);
         assert_eq!(s.reopen_last, d.reopen_last);
+        assert_eq!(s.check_updates, d.check_updates);
+        assert_eq!(s.last_update_check, non_default().last_update_check);
     }
 
     #[test]

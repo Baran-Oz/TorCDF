@@ -11,6 +11,7 @@ pub mod popup;
 pub mod shortcuts;
 pub mod theme;
 pub mod tree;
+pub mod update;
 pub mod windows;
 
 use eframe::egui;
@@ -135,6 +136,11 @@ pub fn menu_bar(
                 actions.push(Action::ShowWindow(Win::Shortcuts));
                 ui.close();
             }
+            if ui.button("Check for updates…").clicked() {
+                actions.push(Action::CheckForUpdates);
+                ui.close();
+            }
+            ui.separator();
             if ui.button("About TorCDF").clicked() {
                 actions.push(Action::ShowWindow(Win::About));
                 ui.close();

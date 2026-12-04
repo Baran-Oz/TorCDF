@@ -132,7 +132,7 @@ pub fn show_all(
             ui.vertical_centered(|ui| {
                 ui.add(egui::Image::new((icon.id(), egui::vec2(72.0, 72.0))));
                 ui.heading("TorCDF");
-                ui.weak(format!("Version {} · fast viewer for netCDF and HDF5 files", env!("CARGO_PKG_VERSION")));
+                ui.weak(format!("Version {} · fast viewer for netCDF, HDF5 and GRIB files", env!("CARGO_PKG_VERSION")));
                 ui.add_space(8.0);
                 ui.small("Uses netCDF-C (Unidata), HDF5 (The HDF Group), egui and wgpu.");
                 ui.small("Coastlines: Natural Earth (public domain).");
@@ -263,6 +263,24 @@ fn settings_body(ui: &mut egui::Ui, s: &Settings, actions: &mut Vec<Action>, ope
         if ui.checkbox(&mut reopen, "Reopen the files open last time").changed() {
             actions.push(Action::SetReopenLast(reopen));
         }
+        ui.end_row();
+
+        heading(ui, "UPDATES");
+        ui.end_row();
+        ui.label("New versions");
+        ui.horizontal(|ui| {
+            let mut on = s.check_updates;
+            let r = ui.checkbox(&mut on, "Check once a day").on_hover_text(
+                "When TorCDF starts, it asks GitHub for the latest release. Nothing about your files is sent.\n\
+                 Help → Check for updates works either way.",
+            );
+            if r.changed() {
+                actions.push(Action::SetCheckUpdates(on));
+            }
+            if ui.button("Check now").clicked() {
+                actions.push(Action::CheckForUpdates);
+            }
+        });
         ui.end_row();
     });
     ui.add_space(10.0);

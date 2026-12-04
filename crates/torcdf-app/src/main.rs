@@ -6,6 +6,7 @@ mod map;
 mod render;
 mod settings;
 mod ui;
+mod update;
 mod view;
 
 use eframe::egui;

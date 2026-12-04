@@ -74,3 +74,12 @@ Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\torcdf.e
 
 [Run]
 Filename: "{app}\torcdf.exe"; Description: "{cm:LaunchProgram,TorCDF}"; Flags: nowait postinstall skipifsilent
+; An update started from TorCDF (Help > Check for updates) passes /relaunch=1: the new version starts
+; once installed, as the signed-in user even when the installer ran with admin rights.
+Filename: "{app}\torcdf.exe"; Flags: nowait runasoriginaluser; Check: RelaunchWanted
+
+[Code]
+function RelaunchWanted: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:relaunch|0}') = '1');
+end;
