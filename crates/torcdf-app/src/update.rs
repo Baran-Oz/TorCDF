@@ -395,6 +395,9 @@ pub fn note_lines(md: &str) -> Vec<NoteLine> {
             NoteLine::Gap
         } else if let Some(h) = t.strip_prefix('#') {
             NoteLine::Heading(plain(h.trim_start_matches('#').trim()))
+        } else if let Some(h) = t.strip_prefix("**").and_then(|h| h.strip_suffix("**")).filter(|h| !h.contains("**")) {
+            // A line in bold on its own, as the release notes use for sections.
+            NoteLine::Heading(plain(h))
         } else if let Some(b) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
             NoteLine::Bullet(plain(b))
         } else {
@@ -778,7 +781,7 @@ mod tests {
 
     #[test]
     fn notes_without_markdown_marks() {
-        let md = "## What's new\n\n\n- **Arrows** follow the [wind](https://x.org/a) (`u`, `v`).\n* Two\nPlain text.\n\n";
+        let md = "## What's new\n\n\n- **Arrows** follow the [wind](https://x.org/a) (`u`, `v`).\n* Two\nPlain text.\n**Fixed**\n**A** and **B**\n\n";
         assert_eq!(
             note_lines(md),
             [
@@ -787,6 +790,8 @@ mod tests {
                 NoteLine::Bullet("Arrows follow the wind (u, v).".into()),
                 NoteLine::Bullet("Two".into()),
                 NoteLine::Text("Plain text.".into()),
+                NoteLine::Heading("Fixed".into()),
+                NoteLine::Text("A and B".into()),
             ]
         );
         assert_eq!(plain("[a] and [b](c"), "[a] and [b](c", "unfinished links stay");

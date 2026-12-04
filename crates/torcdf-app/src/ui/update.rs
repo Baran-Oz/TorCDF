@@ -1,5 +1,5 @@
-//! The Updates window, and the note under the menu bar when the automatic
-//! check found a newer version.
+//! The Updates window, and the menu bar's Update when the automatic check
+//! found a newer version.
 
 use std::sync::atomic::Ordering;
 
@@ -8,17 +8,21 @@ use eframe::egui;
 use crate::app::Action;
 use crate::update::{CURRENT, InstallKind, NoteLine, Release, Status, Updater, note_lines};
 
-pub fn banner(ui: &mut egui::Ui, r: &Release, actions: &mut Vec<Action>) {
-    ui.horizontal(|ui| {
-        let accent = ui.visuals().hyperlink_color;
-        ui.label(egui::RichText::new(format!("TorCDF {} is available.", r.name)).strong().color(accent));
-        ui.weak(format!("You have {CURRENT}."));
-        if ui.small_button("What's new…").clicked() {
-            actions.push(Action::ShowUpdate);
-        }
-        if ui.small_button("Later").clicked() {
-            actions.push(Action::UpdateLater);
-        }
+/// A newer release offered from the menu bar.
+#[derive(Clone, Copy)]
+pub struct Offer<'a> {
+    pub release: &'a Release,
+    pub kind: InstallKind,
+    /// An extract or image is being written, so updating waits.
+    pub saving: bool,
+}
+
+/// The menu bar's Update menu: the release notes and the Update button.
+pub fn offer(ui: &mut egui::Ui, o: Offer<'_>, actions: &mut Vec<Action>) {
+    ui.set_width(420.0);
+    // Menus justify their contents, which spreads wrapped text out.
+    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+        available(ui, o.release, o.kind, o.saving, true, actions);
     });
 }
 
@@ -51,7 +55,7 @@ fn body(ui: &mut egui::Ui, u: &Updater, saving: bool, actions: &mut Vec<Action>)
         Status::Latest => {
             ui.label(format!("You have the latest version, TorCDF {CURRENT}."));
         }
-        Status::Available(r) => available(ui, r, u.kind, saving, actions),
+        Status::Available(r) => available(ui, r, u.kind, saving, false, actions),
         Status::Downloading(r) => {
             if u.ready.is_some() {
                 ui.label("Downloaded. Waiting for the save to finish…");
@@ -72,7 +76,7 @@ fn body(ui: &mut egui::Ui, u: &Updater, saving: bool, actions: &mut Vec<Action>)
             ui.colored_label(ui.visuals().error_fg_color, msg);
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let retry = if r.is_some() { Action::Update } else { Action::CheckForUpdates };
+                let retry = r.clone().map_or(Action::CheckForUpdates, Action::Update);
                 if ui.button("Try again").clicked() {
                     actions.push(retry);
                 }
@@ -89,7 +93,8 @@ fn body(ui: &mut egui::Ui, u: &Updater, saving: bool, actions: &mut Vec<Action>)
     }
 }
 
-fn available(ui: &mut egui::Ui, r: &Release, kind: InstallKind, saving: bool, actions: &mut Vec<Action>) {
+/// `in_menu`: in the menu bar's Update menu, which closes on a click and has no Later.
+fn available(ui: &mut egui::Ui, r: &Release, kind: InstallKind, saving: bool, in_menu: bool, actions: &mut Vec<Action>) {
     ui.heading(format!("TorCDF {} is available", r.name));
     ui.weak(format!("You have {CURRENT}."));
     let lines = note_lines(&r.notes);
@@ -130,23 +135,31 @@ fn available(ui: &mut egui::Ui, r: &Release, kind: InstallKind, saving: bool, ac
     });
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        if kind == InstallKind::Portable {
-            if ui.button("Open download page").clicked() {
-                actions.push(Action::Update);
-            }
+        // The main button stands out, in menus (where buttons have no frame) too.
+        let main = |text: &str, ui: &egui::Ui| {
+            let v = ui.visuals();
+            egui::Button::new(egui::RichText::new(text).strong().color(v.selection.stroke.color))
+                .frame(true)
+                .fill(v.selection.bg_fill)
+        };
+        let clicked = if kind == InstallKind::Portable {
+            ui.add(main("Open download page", ui)).clicked()
         } else {
-            let b = ui.add_enabled(!saving, egui::Button::new("Update"));
-            if b.on_disabled_hover_text("Wait for the save to finish.").clicked() {
-                actions.push(Action::Update);
-            }
+            let b = ui.add_enabled(!saving, main("Update", ui));
+            b.on_disabled_hover_text("Wait for the save to finish.").clicked()
+        };
+        if clicked {
+            actions.push(Action::Update(r.clone()));
         }
-        if ui.button("Later").clicked() {
+        if !in_menu && ui.button("Later").clicked() {
             actions.push(Action::UpdateLater);
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.link("Release page").clicked() {
-                actions.push(Action::OpenUrl(r.page.clone()));
-            }
-        });
+        let page = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.link("Release page").clicked());
+        if page.inner {
+            actions.push(Action::OpenUrl(r.page.clone()));
+        }
+        if in_menu && (clicked || page.inner) {
+            ui.close();
+        }
     });
 }

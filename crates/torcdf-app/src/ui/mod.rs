@@ -38,10 +38,10 @@ pub fn menu_bar(
     recent: &[PathBuf],
     current_file: Option<u64>,
     extract_ok: bool,
+    offer: Option<update::Offer<'_>>,
     actions: &mut Vec<Action>,
 ) {
     egui::MenuBar::new().ui(ui, |ui| {
-        ui.label(egui::RichText::new("TorCDF").strong().color(ui.visuals().selection.stroke.color));
         ui.menu_button("File", |ui| {
             if ui.add(item("Open…", Command::Open)).clicked() {
                 actions.push(Action::OpenDialog);
@@ -146,6 +146,14 @@ pub fn menu_bar(
                 ui.close();
             }
         });
+        // A newer version, at the right end: its notes and Update.
+        if let Some(offer) = offer {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let text = egui::RichText::new("Update").strong().color(ui.visuals().hyperlink_color);
+                let r = ui.menu_button(text, |ui| update::offer(ui, offer, actions)).response;
+                r.on_hover_text(format!("TorCDF {} is available", offer.release.name));
+            });
+        }
     });
 }
 

@@ -228,11 +228,9 @@ pub enum Action {
     ResetSettings,
     /// Look for a newer release now, in the Updates window.
     CheckForUpdates,
-    /// Show the newer release the automatic check found.
-    ShowUpdate,
-    /// Install the newer release shown (or open its page, for a copy run without installing).
-    Update,
-    /// Hide the newer-release note until the next check.
+    /// Install this release (or open its page, for a copy run without installing).
+    Update(update::Release),
+    /// Close the Updates window and hide the menu bar's Update until the next check.
     UpdateLater,
     SetCheckUpdates(bool),
     OpenUrl(String),
@@ -1247,21 +1245,13 @@ impl TorApp {
                 self.updates.open = true;
                 self.updates.start_check(&self.ctx, true);
             }
-            Action::ShowUpdate => {
-                self.updates.open = true;
-                if let Some(r) = self.updates.banner.clone()
-                    && !self.updates.busy()
-                {
-                    self.updates.status = UpdateStatus::Available(r);
-                }
-            }
-            Action::Update => {
-                let (UpdateStatus::Available(r) | UpdateStatus::Failed(_, Some(r))) = &self.updates.status else { return };
-                let r = r.clone();
+            Action::Update(r) => {
                 if self.updates.kind == InstallKind::Portable {
                     self.ctx.open_url(egui::OpenUrl::new_tab(&r.page));
-                } else if !self.saving() {
+                } else if !self.saving() && !self.updates.busy() {
+                    // The window shows the download's progress.
                     self.updates.banner = None;
+                    self.updates.open = true;
                     self.updates.start_download(&self.ctx, r);
                 }
             }
@@ -2298,10 +2288,14 @@ impl eframe::App for TorApp {
         let current_file = self.current_file();
         let extract_ok = current_file.and_then(|id| self.files.iter().find(|f| f.id == id)).is_some_and(|f| f.nc.can_extract());
         let recent = &self.settings.recent;
-        egui::Panel::top("menu").show(ui, |ui| ui::menu_bar(ui, self.view.as_ref(), recent, current_file, extract_ok, &mut actions));
-        if let Some(r) = self.updates.banner.as_ref().filter(|_| !self.updates.open) {
-            egui::Panel::top("update").show(ui, |ui| ui::update::banner(ui, r, &mut actions));
-        }
+        let offer = self.updates.banner.as_ref().map(|release| ui::update::Offer {
+            release,
+            kind: self.updates.kind,
+            saving: self.saving(),
+        });
+        egui::Panel::top("menu").show(ui, |ui| {
+            ui::menu_bar(ui, self.view.as_ref(), recent, current_file, extract_ok, offer, &mut actions)
+        });
         if !self.errors.is_empty() {
             egui::Panel::top("errors").show(ui, |ui| ui::error_banners(ui, &self.errors, &mut actions));
         }
@@ -3113,20 +3107,27 @@ mod tests {
         }
     }
 
-    /// The note's "What's new…" opens the window on the release; "Later"
-    /// hides both. No network: the check's answer is handed in.
+    /// Update (from the menu bar's offer) hides the offer and shows the
+    /// download in the window. No network: this release has no installer,
+    /// so the download fails at once and can be tried again.
     #[test]
-    fn update_note_opens_the_window_and_later_hides_it() {
+    fn update_hides_the_offer_and_shows_progress_in_the_window() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = TorApp::headless(&torcdf_core::fixtures::write_nc4(dir.path()));
+        app.updates.kind = InstallKind::CurrentUser;
         assert!(app.updates.checked(false, Ok(newer_release())));
         assert!(app.updates.banner.is_some() && !app.updates.open);
-        app.updates.status = UpdateStatus::Idle;
-        app.apply(Action::ShowUpdate);
-        assert!(app.updates.open);
-        assert_eq!(app.updates.status, UpdateStatus::Available(newer_release()));
+        app.apply(Action::Update(newer_release()));
+        assert!(app.updates.banner.is_none() && app.updates.open);
+        assert_eq!(app.updates.status, UpdateStatus::Downloading(newer_release()));
+        let t0 = Instant::now();
+        while app.updates.busy() && t0.elapsed().as_secs() < 10 {
+            app.poll_updates();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(matches!(&app.updates.status, UpdateStatus::Failed(e, Some(_)) if e.contains("no installer")));
         app.apply(Action::UpdateLater);
-        assert!(app.updates.banner.is_none() && !app.updates.open);
+        assert!(!app.updates.open);
     }
 
     /// A copy run without installing opens the release page instead of downloading.
@@ -3135,8 +3136,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut app = TorApp::headless(&torcdf_core::fixtures::write_nc4(dir.path()));
         app.updates.status = UpdateStatus::Available(newer_release());
-        app.apply(Action::Update);
-        assert!(!app.updates.busy());
+        app.apply(Action::Update(newer_release()));
+        assert!(!app.updates.busy() && !app.updates.open);
         assert_eq!(app.updates.status, UpdateStatus::Available(newer_release()));
     }
 

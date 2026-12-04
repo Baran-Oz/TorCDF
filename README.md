@@ -127,7 +127,7 @@ winget install Baran-Oz.TorCDF
 <summary><b>Updates, opening files with TorCDF, and uninstalling</b></summary>
 
 - **Updates:** once a day, when it starts, TorCDF asks GitHub for the latest release. It sends nothing about your files
-  (GitHub sees your IP address and TorCDF's version, as with any download). When there is a new version, a note offers it; **Update** downloads the installer, checks its checksum and
+  (GitHub sees your IP address and TorCDF's version, as with any download). When there is a new version, **Update** appears at the right of the menu bar, with the release notes; its **Update** button downloads the installer, checks its checksum and
   installs it, and TorCDF opens again. Turn the daily check off under **File → Settings → Updates**; **Help → Check for
   updates** still works. `torcdf.exe` run without installing opens the download page instead.
 
