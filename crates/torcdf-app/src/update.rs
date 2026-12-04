@@ -245,7 +245,7 @@ pub struct Updater {
     /// The Updates window is open.
     pub open: bool,
     pub status: Status,
-    /// A newer release the automatic check found, until "Later".
+    /// A newer release a check found, offered from the menu bar until "Later".
     pub banner: Option<Release>,
     pub kind: InstallKind,
     /// Bytes of the installer received so far.
@@ -328,7 +328,7 @@ impl Updater {
         match result {
             Ok(r) => {
                 let newer = is_newer(r.version, CURRENT);
-                if newer && !manual {
+                if newer {
                     self.banner = Some(r.clone());
                 }
                 if manual || newer {
@@ -765,7 +765,7 @@ mod tests {
         assert_eq!(u.status, Status::Failed("Could not reach GitHub.".into(), None));
         u.checked(true, Ok(release([999, 0, 0])));
         assert_eq!(u.status, Status::Available(release([999, 0, 0])));
-        assert!(u.banner.is_none(), "the window shows it; no banner as well");
+        assert!(u.banner.is_some(), "the menu bar offers it too");
     }
 
     #[test]
