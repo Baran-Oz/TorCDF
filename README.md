@@ -63,6 +63,7 @@ single `torcdf.exe`.
 | **Statistics** | Count, minimum and maximum (with where and when), mean, standard deviation, percentiles and a histogram over any selection (<kbd>Ctrl</kbd>+<kbd>I</kbd>). |
 | **Export** | PNG images of the plot. |
 | **Looks** | Light and dark. |
+| **Updates** | Checks for a new version once a day and installs it in one click (**Help → Check for updates**). |
 
 **Help → Keyboard shortcuts** (<kbd>F1</kbd>) in the app lists all the shortcuts.
 
@@ -123,7 +124,12 @@ winget install Baran-Oz.TorCDF
 > [Releases page](https://github.com/Baran-Oz/TorCDF/releases/latest).
 
 <details>
-<summary><b>Opening files with TorCDF, and uninstalling</b></summary>
+<summary><b>Updates, opening files with TorCDF, and uninstalling</b></summary>
+
+- **Updates:** once a day, when it starts, TorCDF asks GitHub for the latest release. It sends nothing about your files
+  (GitHub sees your IP address and TorCDF's version, as with any download). When there is a new version, **Update** appears at the right of the menu bar, with the release notes; its **Update** button downloads the installer, checks its checksum and
+  installs it, and TorCDF opens again. Turn the daily check off under **File → Settings → Updates**; **Help → Check for
+  updates** still works. `torcdf.exe` run without installing opens the download page instead.
 
 - The installer offers to open `.nc` files with TorCDF (untick it to leave `.nc` files alone). If you picked another
   app for `.nc` files with **Open with → Always**, Windows keeps that choice; use **Open with → Choose another app**

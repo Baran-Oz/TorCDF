@@ -11,6 +11,7 @@ pub mod popup;
 pub mod shortcuts;
 pub mod theme;
 pub mod tree;
+pub mod update;
 pub mod windows;
 
 use eframe::egui;
@@ -37,10 +38,10 @@ pub fn menu_bar(
     recent: &[PathBuf],
     current_file: Option<u64>,
     extract_ok: bool,
+    offer: Option<update::Offer<'_>>,
     actions: &mut Vec<Action>,
 ) {
     egui::MenuBar::new().ui(ui, |ui| {
-        ui.label(egui::RichText::new("TorCDF").strong().color(ui.visuals().selection.stroke.color));
         ui.menu_button("File", |ui| {
             if ui.add(item("Open…", Command::Open)).clicked() {
                 actions.push(Action::OpenDialog);
@@ -135,11 +136,24 @@ pub fn menu_bar(
                 actions.push(Action::ShowWindow(Win::Shortcuts));
                 ui.close();
             }
+            if ui.button("Check for updates…").clicked() {
+                actions.push(Action::CheckForUpdates);
+                ui.close();
+            }
+            ui.separator();
             if ui.button("About TorCDF").clicked() {
                 actions.push(Action::ShowWindow(Win::About));
                 ui.close();
             }
         });
+        // A newer version, at the right end: its notes and Update.
+        if let Some(offer) = offer {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let text = egui::RichText::new("Update").strong().color(ui.visuals().hyperlink_color);
+                let r = ui.menu_button(text, |ui| update::offer(ui, offer, actions)).response;
+                r.on_hover_text(format!("TorCDF {} is available", offer.release.name));
+            });
+        }
     });
 }
 

@@ -19,6 +19,7 @@ use torcdf_core::{
 use crate::settings::{Loaded, Look, PlotDefaults, RecentFormula, Settings, TextSize, WindowGeom};
 use crate::ui::shortcuts::{self, Command};
 use crate::ui::windows::{Win, Windows};
+use crate::update::{self, Event as UpdateEvent, InstallKind, Status as UpdateStatus, Updater};
 use crate::ui::inspector::{PanelInput, PanelTab};
 use crate::ui::{self, inspector, plot_area, tree};
 use crate::view::arrow_layer::{ArrowLayer, ArrowMode, PICK_TWO, candidates};
@@ -225,6 +226,14 @@ pub enum Action {
     SetReopenLast(bool),
     /// Settings back to defaults (recent files and window geometry stay).
     ResetSettings,
+    /// Look for a newer release now, in the Updates window.
+    CheckForUpdates,
+    /// Install this release (or open its page, for a copy run without installing).
+    Update(update::Release),
+    /// Close the Updates window and hide the menu bar's Update until the next check.
+    UpdateLater,
+    SetCheckUpdates(bool),
+    OpenUrl(String),
     /// Open the Calculate window for `file`; `edit`: a calculated variable to change.
     OpenCalculate { file: u64, edit: Option<String> },
     /// Remove a calculated variable (refused while something uses it).
@@ -334,6 +343,8 @@ pub struct TorApp {
     pub last_sel: SelWin,
     /// The Statistics window, when open.
     pub stats: Option<StatsForm>,
+    /// Checking for and installing a newer release.
+    pub updates: Updater,
 }
 
 /// The geometry to save from egui's view of the window. egui reports it
@@ -413,7 +424,11 @@ impl TorApp {
             extract: None,
             last_sel: SelWin::Extract,
             stats: None,
+            updates: Updater::new(update::install_kind()),
         };
+        if update::check_due(app.settings.check_updates, app.settings.last_update_check, update::now_secs()) {
+            app.updates.start_check(&app.ctx, false);
+        }
         if let Loaded::Recovered(msg) = loaded {
             app.errors.push(msg);
         }
@@ -490,7 +505,38 @@ impl TorApp {
         self.opening.push(Opening { name: file_name(&path), path, started: Instant::now(), job });
     }
 
+    /// An extract, CSV or PNG is being written (closing now would cut it short).
+    fn saving(&self) -> bool {
+        self.extract.as_ref().is_some_and(|f| f.job.is_some()) || !self.saves.is_empty() || !self.png_saves.is_empty()
+    }
+
+    /// Takes in finished update checks and downloads. A downloaded installer
+    /// runs once no save is being written, and TorCDF then closes.
+    fn poll_updates(&mut self) {
+        while let Some(e) = self.updates.poll() {
+            match e {
+                UpdateEvent::Checked { manual, result } => {
+                    if self.updates.checked(manual, result) {
+                        self.settings.last_update_check = Some(update::now_secs());
+                        self.save_settings();
+                    }
+                }
+                UpdateEvent::Downloaded(r) => self.updates.ready = Some(r),
+            }
+        }
+        if !self.saving()
+            && let Some(r) = self.updates.ready.take()
+            && self.updates.downloaded(r)
+        {
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if matches!(self.updates.status, UpdateStatus::Downloading(_)) && self.updates.open {
+            self.ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+
     fn poll(&mut self) {
+        self.poll_updates();
         self.poll_extract();
         self.poll_stats();
         self.poll_popup_saves();
@@ -1195,6 +1241,29 @@ impl TorApp {
             Action::Exit => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Action::OpenRecent(p) => self.open(p),
             Action::ShowWindow(w) => self.windows.open(w),
+            Action::CheckForUpdates => {
+                self.updates.open = true;
+                self.updates.start_check(&self.ctx, true);
+            }
+            Action::Update(r) => {
+                if self.updates.kind == InstallKind::Portable {
+                    self.ctx.open_url(egui::OpenUrl::new_tab(&r.page));
+                } else if !self.saving() && !self.updates.busy() {
+                    // The window shows the download's progress.
+                    self.updates.banner = None;
+                    self.updates.open = true;
+                    self.updates.start_download(&self.ctx, r);
+                }
+            }
+            Action::UpdateLater => {
+                self.updates.banner = None;
+                self.updates.open = false;
+            }
+            Action::SetCheckUpdates(on) => {
+                self.settings.check_updates = on;
+                self.save_settings();
+            }
+            Action::OpenUrl(url) => self.ctx.open_url(egui::OpenUrl::new_tab(url)),
             Action::SetLook(look) => {
                 self.settings.look = look;
                 self.apply_look_and_save();
@@ -2219,7 +2288,14 @@ impl eframe::App for TorApp {
         let current_file = self.current_file();
         let extract_ok = current_file.and_then(|id| self.files.iter().find(|f| f.id == id)).is_some_and(|f| f.nc.can_extract());
         let recent = &self.settings.recent;
-        egui::Panel::top("menu").show(ui, |ui| ui::menu_bar(ui, self.view.as_ref(), recent, current_file, extract_ok, &mut actions));
+        let offer = self.updates.banner.as_ref().map(|release| ui::update::Offer {
+            release,
+            kind: self.updates.kind,
+            saving: self.saving(),
+        });
+        egui::Panel::top("menu").show(ui, |ui| {
+            ui::menu_bar(ui, self.view.as_ref(), recent, current_file, extract_ok, offer, &mut actions)
+        });
         if !self.errors.is_empty() {
             egui::Panel::top("errors").show(ui, |ui| ui::error_banners(ui, &self.errors, &mut actions));
         }
@@ -2273,6 +2349,8 @@ impl eframe::App for TorApp {
         let current = self.view.as_ref().map(|v| (v.file_id, &v.var.dims[..], &v.slider_pos[..]));
         ui::popup::show_all(ui.ctx(), &mut self.popups, current, marks.as_ref(), &mut actions);
         ui::windows::show_all(ui.ctx(), &mut self.windows, &self.settings, &self.renderer, &mut actions);
+        let saving = self.saving();
+        ui::update::window(ui.ctx(), &mut self.updates, saving, &mut actions);
         if let Some(form) = self.calc.as_mut()
             && let Some(f) = self.files.iter().find(|f| f.id == form.file)
         {
@@ -2402,6 +2480,7 @@ impl TorApp {
             extract: None,
             last_sel: SelWin::Extract,
             stats: None,
+            updates: Updater::new(InstallKind::Portable),
         }
     }
 }
@@ -3015,6 +3094,61 @@ mod tests {
         assert_eq!(app.opening.len(), 1);
         assert!(app.errors.is_empty());
         wait_opened(&mut app);
+    }
+
+    fn newer_release() -> update::Release {
+        update::Release {
+            version: [999, 0, 0],
+            name: "999.0.0".into(),
+            notes: "- New".into(),
+            page: update::RELEASES_PAGE.into(),
+            setup: None,
+            sums: None,
+        }
+    }
+
+    /// Update (from the menu bar's offer) hides the offer and shows the
+    /// download in the window. No network: this release has no installer,
+    /// so the download fails at once and can be tried again.
+    #[test]
+    fn update_hides_the_offer_and_shows_progress_in_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TorApp::headless(&torcdf_core::fixtures::write_nc4(dir.path()));
+        app.updates.kind = InstallKind::CurrentUser;
+        assert!(app.updates.checked(false, Ok(newer_release())));
+        assert!(app.updates.banner.is_some() && !app.updates.open);
+        app.apply(Action::Update(newer_release()));
+        assert!(app.updates.banner.is_none() && app.updates.open);
+        assert_eq!(app.updates.status, UpdateStatus::Downloading(newer_release()));
+        let t0 = Instant::now();
+        while app.updates.busy() && t0.elapsed().as_secs() < 10 {
+            app.poll_updates();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(matches!(&app.updates.status, UpdateStatus::Failed(e, Some(_)) if e.contains("no installer")));
+        app.apply(Action::UpdateLater);
+        assert!(!app.updates.open);
+    }
+
+    /// A copy run without installing opens the release page instead of downloading.
+    #[test]
+    fn portable_copy_does_not_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TorApp::headless(&torcdf_core::fixtures::write_nc4(dir.path()));
+        app.updates.status = UpdateStatus::Available(newer_release());
+        app.apply(Action::Update(newer_release()));
+        assert!(!app.updates.busy() && !app.updates.open);
+        assert_eq!(app.updates.status, UpdateStatus::Available(newer_release()));
+    }
+
+    #[test]
+    fn update_check_setting_and_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TorApp::headless(&torcdf_core::fixtures::write_nc4(dir.path()));
+        app.apply(Action::SetCheckUpdates(false));
+        assert!(!app.settings.check_updates);
+        app.apply(Action::ResetSettings);
+        assert!(app.settings.check_updates);
     }
 
     #[test]
