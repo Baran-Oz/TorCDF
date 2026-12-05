@@ -133,19 +133,21 @@ fn available(ui: &mut egui::Ui, r: &Release, kind: InstallKind, saving: bool, in
             "Update downloads the installer, checks it and installs it. TorCDF closes and opens again afterwards."
         }
     });
-    ui.add_space(6.0);
+    ui.add_space(8.0);
     ui.horizontal(|ui| {
-        // The main button stands out, in menus (where buttons have no frame) too.
-        let main = |text: &str, ui: &egui::Ui| {
+        // The main button is large and filled, so it stands out in menus (where buttons have no frame) too.
+        let main = |text: String, ui: &egui::Ui| {
             let v = ui.visuals();
-            egui::Button::new(egui::RichText::new(text).strong().color(v.selection.stroke.color))
+            let size = ui.text_style_height(&egui::TextStyle::Body) * 1.2;
+            egui::Button::new(egui::RichText::new(text).size(size).strong().color(v.selection.stroke.color))
                 .frame(true)
                 .fill(v.selection.bg_fill)
+                .min_size(egui::vec2(160.0, size * 2.0))
         };
         let clicked = if kind == InstallKind::Portable {
-            ui.add(main("Open download page", ui)).clicked()
+            ui.add(main("Open download page".into(), ui)).clicked()
         } else {
-            let b = ui.add_enabled(!saving, main("Update", ui));
+            let b = ui.add_enabled(!saving, main(format!("Update to {}", r.name), ui));
             b.on_disabled_hover_text("Wait for the save to finish.").clicked()
         };
         if clicked {
