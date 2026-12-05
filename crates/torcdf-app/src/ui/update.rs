@@ -138,11 +138,11 @@ fn available(ui: &mut egui::Ui, r: &Release, kind: InstallKind, saving: bool, in
         // The main button is large and filled, so it stands out in menus (where buttons have no frame) too.
         let main = |text: String, ui: &egui::Ui| {
             let v = ui.visuals();
-            let size = ui.text_style_height(&egui::TextStyle::Body) * 1.2;
-            egui::Button::new(egui::RichText::new(text).size(size).strong().color(v.selection.stroke.color))
+            let height = ui.text_style_height(&egui::TextStyle::Body) * 2.4;
+            egui::Button::new(egui::RichText::new(text).strong().color(v.selection.stroke.color))
                 .frame(true)
                 .fill(v.selection.bg_fill)
-                .min_size(egui::vec2(160.0, size * 2.0))
+                .min_size(egui::vec2(160.0, height))
         };
         let clicked = if kind == InstallKind::Portable {
             ui.add(main("Open download page".into(), ui)).clicked()
